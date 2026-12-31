@@ -1,14 +1,22 @@
 import sqlite3
-import time
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import Any
 
 from app.config.settings import settings
 
 
 class AuditLogger:
-    """Stores MCP tool execution audit records in SQLite."""
+    """Stores MCP tool and authentication audit records in SQLite."""
+
+    AUTH_ERROR_CATEGORIES = {
+        "invalid_or_revoked_token",
+        "expired_token",
+        "introspection_unavailable",
+        "introspection_error",
+        "missing_bearer_token",
+        "malformed_bearer_token",
+        "insufficient_scope",
+    }
 
     def __init__(self) -> None:
         database_url = settings.audit_database_url
@@ -19,22 +27,13 @@ class AuditLogger:
         database_path = database_url.replace("sqlite:///", "", 1)
 
         self.database_path = Path(database_path).resolve()
-
-        self.database_path.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
+        self.database_path.parent.mkdir(parents=True, exist_ok=True)
 
         self.initialize_database()
 
     def get_connection(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(
-            self.database_path,
-            timeout=5,
-        )
-
+        connection = sqlite3.connect(self.database_path, timeout=5)
         connection.row_factory = sqlite3.Row
-
         return connection
 
     def initialize_database(self) -> None:
@@ -70,6 +69,26 @@ class AuditLogger:
                 """
             )
 
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS mcp_auth_audit_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    status TEXT NOT NULL
+                        CHECK(status = 'failure'),
+                    error_category TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS
+                idx_mcp_auth_audit_created
+                ON mcp_auth_audit_logs(created_at)
+                """
+            )
+
     def log_tool_execution(
         self,
         user_id: str | None,
@@ -101,6 +120,31 @@ class AuditLogger:
                     status,
                     error_category,
                     max(0, execution_time_ms),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+    def log_authentication_failure(
+        self,
+        error_category: str,
+    ) -> None:
+
+        if error_category not in self.AUTH_ERROR_CATEGORIES:
+            raise ValueError("Invalid authentication error category.")
+
+        with self.get_connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO mcp_auth_audit_logs (
+                    status,
+                    error_category,
+                    created_at
+                )
+                VALUES (?, ?, ?)
+                """,
+                (
+                    "failure",
+                    error_category,
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )

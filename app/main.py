@@ -8,10 +8,13 @@ from collections.abc import AsyncIterator
 from fastapi import FastAPI
 
 from app.mcp_server import mcp
+from app.audit.auth_audit_middleware import AuthenticationAuditMiddleware
 
 
 # Create the MCP Streamable HTTP application.
-mcp_app = mcp.streamable_http_app()
+mcp_app = AuthenticationAuditMiddleware(
+    mcp.streamable_http_app()
+)
 
 
 # Manage the MCP session lifecycle.
