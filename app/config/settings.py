@@ -12,6 +12,7 @@ class Settings(BaseSettings):
 
     # MediAssist API
     mediassist_api_base_url: str = "http://localhost:8080/api/v1"
+    mediassist_jwt_issuer: str = "http://localhost:8080"
     mcp_request_timeout: float = 15.0
 
     # MCP authentication

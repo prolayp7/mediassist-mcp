@@ -1,8 +1,34 @@
 from mcp.server import MCPServer
+from mcp.server.auth.settings import AuthSettings
+
+from app.config.settings import settings
+from app.core.mcp_token_verifier import MediAssistTokenVerifier
 
 
-# Create the MediAssist MCP server.
-mcp = MCPServer("MediAssist MCP Server")
+# Construct the MCP resource URL.
+mcp_resource_url = (
+    f"http://{settings.app_host}:"
+    f"{settings.app_port}{settings.mcp_path}"
+)
+
+
+# Configure MCP authentication.
+auth_settings = AuthSettings(
+    issuer_url=settings.mediassist_jwt_issuer,
+    resource_server_url=mcp_resource_url,
+    required_scopes=["mcp:tools"],
+    scopes_supported=["mcp:tools"],
+    validate_token_resource=False,
+)
+
+
+# Create the authenticated MediAssist MCP server.
+mcp = MCPServer(
+    name="MediAssist MCP Server",
+    version="1.0.0",
+    token_verifier=MediAssistTokenVerifier(),
+    auth=auth_settings,
+)
 
 
 @mcp.tool()
@@ -17,5 +43,5 @@ def mcp_server_status() -> dict:
         "success": True,
         "service": "MediAssist MCP Server",
         "status": "running",
-        "message": "MediAssist MCP server is operational."
+        "message": "MediAssist MCP server is operational.",
     }
