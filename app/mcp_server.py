@@ -3,6 +3,8 @@ from mcp.server.auth.settings import AuthSettings
 
 from app.config.settings import settings
 from app.core.mcp_token_verifier import MediAssistTokenVerifier
+from app.tools.patient_tools import get_my_patient_profile
+from app.tools.appointment_tools import get_my_appointments
 
 
 # Construct the MCP resource URL.
@@ -45,3 +47,17 @@ def mcp_server_status() -> dict:
         "status": "running",
         "message": "MediAssist MCP server is operational.",
     }
+
+@mcp.tool()
+async def patient_profile() -> dict:
+    """
+    Retrieve the authenticated patient's own profile.
+    """
+    return await get_my_patient_profile()
+
+@mcp.tool()
+async def my_appointments() -> dict:
+    """
+    Retrieve appointments belonging to the authenticated patient.
+    """
+    return await get_my_appointments()
