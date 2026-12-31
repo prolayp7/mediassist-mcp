@@ -1,5 +1,6 @@
 from mcp.server import MCPServer
 from mcp.server.auth.settings import AuthSettings
+from typing import Literal
 
 from app.config.settings import settings
 from app.core.mcp_token_verifier import MediAssistTokenVerifier
@@ -7,6 +8,7 @@ from app.tools.patient_tools import get_my_patient_profile
 from app.tools.appointment_tools import get_my_appointments
 from app.tools.doctor_tools import get_doctors
 from app.tools.availability_tools import get_doctor_availability
+from app.tools.booking_tools import hold_appointment_slot
 
 
 # Construct the MCP resource URL.
@@ -100,4 +102,27 @@ async def doctor_availability(
     return await get_doctor_availability(
         doctor_profile_id=doctor_profile_id,
         date=date,
+    )
+
+@mcp.tool()
+async def book_appointment(
+    availability_slot_id: int,
+    idempotency_key: str,
+    consultation_mode: Literal["in_person", "video"] = "in_person",
+    reason_for_visit: str | None = None,
+) -> dict:
+    """
+    Hold an appointment slot for the authenticated patient.
+
+    Only invoke after the patient explicitly confirms the doctor,
+    appointment date, time, consultation mode and consultation fee.
+
+    Payment must be completed through the MediAssist frontend.
+    The appointment is confirmed only after successful Stripe payment.
+    """
+    return await hold_appointment_slot(
+        availability_slot_id=availability_slot_id,
+        idempotency_key=idempotency_key,
+        consultation_mode=consultation_mode,
+        reason_for_visit=reason_for_visit,
     )
