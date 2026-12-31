@@ -12,6 +12,7 @@ from app.tools.appointment_tools import (
 from app.tools.doctor_tools import get_doctors
 from app.tools.availability_tools import get_doctor_availability
 from app.tools.booking_tools import hold_appointment_slot
+from app.audit.audit_middleware import AuditMiddleware
 
 
 # Construct the MCP resource URL.
@@ -37,6 +38,9 @@ mcp = MCPServer(
     version="1.0.0",
     token_verifier=MediAssistTokenVerifier(),
     auth=auth_settings,
+    middleware=[
+        AuditMiddleware(),
+    ],
 )
 
 
@@ -130,10 +134,6 @@ async def book_appointment(
         reason_for_visit=reason_for_visit,
     )
 
-@mcp.tool()
-async def my_appointments() -> dict:
-    """Retrieve appointments belonging to the authenticated patient."""
-    return await get_my_appointments()
 
 @mcp.tool()
 async def consultation_status(appointment_id: int) -> dict:

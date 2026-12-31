@@ -3,7 +3,6 @@ import json
 import logging
 from typing import Any
 
-from mcp.server.context import ServerMiddleware
 from mcp.server.auth.middleware.auth_context import get_access_token
 
 from app.audit.audit_logger import AuditLogger
@@ -11,7 +10,7 @@ from app.audit.audit_logger import AuditLogger
 logger = logging.getLogger(__name__)
 
 
-class AuditMiddleware(ServerMiddleware[Any]):
+class AuditMiddleware:
     """Audit MCP tool executions centrally."""
 
     def __init__(self) -> None:
@@ -23,12 +22,10 @@ class AuditMiddleware(ServerMiddleware[Any]):
         call_next: Any,
     ) -> Any:
 
-        # Audit only actual tool invocations.
         if ctx.method != "tools/call":
             return await call_next(ctx)
 
         params = ctx.params or {}
-
         tool_name = params.get("name")
 
         if not isinstance(tool_name, str):
@@ -56,8 +53,6 @@ class AuditMiddleware(ServerMiddleware[Any]):
                 error_category = "tool_execution_error"
 
             else:
-                # Some tools return {"success": false}
-                # instead of raising an exception.
                 payload = self._extract_payload(result)
 
                 if isinstance(payload, dict):
@@ -72,7 +67,6 @@ class AuditMiddleware(ServerMiddleware[Any]):
         except Exception as exc:
             status = "failure"
             error_category = self._classify_exception(exc)
-
             raise
 
         finally:
@@ -91,9 +85,7 @@ class AuditMiddleware(ServerMiddleware[Any]):
                 )
 
             except Exception:
-                # Audit failures must not expose internal details
-                # or change the tool's execution result.
-                logger.exception(
+                logger.error(
                     "Failed to persist MCP tool audit record."
                 )
 
@@ -153,31 +145,30 @@ class AuditMiddleware(ServerMiddleware[Any]):
     @staticmethod
     def _classify_exception(exc: Exception) -> str:
 
-        from app.clients.mediassist_api import MediAssistAPIError
-
         if isinstance(exc, PermissionError):
             return "authentication_failed"
 
         if isinstance(exc, ValueError):
             return "validation_failed"
 
-        if isinstance(exc, MediAssistAPIError):
+        status_code = getattr(exc, "status_code", None)
 
-            if exc.status_code == 401:
-                return "authentication_failed"
+        if status_code == 401:
+            return "authentication_failed"
 
-            if exc.status_code == 403:
-                return "permission_denied"
+        if status_code == 403:
+            return "permission_denied"
 
-            if exc.status_code == 404:
-                return "resource_not_found"
+        if status_code == 404:
+            return "resource_not_found"
 
-            if exc.status_code == 429:
-                return "rate_limited"
+        if status_code == 429:
+            return "rate_limited"
 
-            if exc.status_code and exc.status_code >= 500:
-                return "upstream_server_error"
+        if isinstance(status_code, int) and status_code >= 500:
+            return "upstream_server_error"
 
+        if status_code is not None:
             return "api_request_failed"
 
         return "internal_error"
