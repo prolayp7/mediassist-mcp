@@ -36,6 +36,69 @@ class AuditLogger:
         connection.row_factory = sqlite3.Row
         return connection
 
+    def create_backup(self) -> Path:
+        """Create a consistent SQLite backup before audit cleanup."""
+
+        backup_dir = self.database_path.parent / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+
+        timestamp = datetime.now(timezone.utc).strftime(
+            "%Y%m%dT%H%M%SZ"
+        )
+
+        backup_path = backup_dir / (
+            f"mcp_audit_{timestamp}.db"
+        )
+
+        source = self.get_connection()
+        destination = sqlite3.connect(backup_path)
+
+        try:
+            source.backup(destination)
+        finally:
+            destination.close()
+            source.close()
+
+        return backup_path
+
+    def cleanup_old_records(self, retention_days: int = 90) -> dict[str, int]:
+        """Delete audit records older than the retention period."""
+
+        if retention_days < 1:
+            raise ValueError("Retention period must be at least one day.")
+
+        cutoff = datetime.now(timezone.utc).timestamp()
+        cutoff -= retention_days * 24 * 60 * 60
+
+        cutoff_datetime = datetime.fromtimestamp(
+            cutoff,
+            timezone.utc,
+        ).isoformat()
+
+        backup_path = self.create_backup()
+
+        with self.get_connection() as connection:
+            tool_cursor = connection.execute(
+                """
+                DELETE FROM mcp_tool_audit_logs
+                WHERE created_at < ?
+                """,
+                (cutoff_datetime,),
+            )
+
+            auth_cursor = connection.execute(
+                """
+                DELETE FROM mcp_auth_audit_logs
+                WHERE created_at < ?
+                """,
+                (cutoff_datetime,),
+            )
+
+        return {
+            "tool_records_deleted": tool_cursor.rowcount,
+            "auth_records_deleted": auth_cursor.rowcount,
+        }
+
     def initialize_database(self) -> None:
         with self.get_connection() as connection:
             connection.execute(
@@ -86,6 +149,14 @@ class AuditLogger:
                 CREATE INDEX IF NOT EXISTS
                 idx_mcp_auth_audit_created
                 ON mcp_auth_audit_logs(created_at)
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS
+                idx_mcp_auth_audit_category_created
+                ON mcp_auth_audit_logs(error_category, created_at)
                 """
             )
 

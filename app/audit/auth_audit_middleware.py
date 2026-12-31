@@ -65,13 +65,6 @@ class AuthenticationAuditMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        logger.info(
-            "MCP authentication header present: %s",
-            any(
-                key.lower() == b"authorization"
-                for key, _ in scope.get("headers", [])
-            ),
-        )
 
         auth_error_category = self._get_auth_error_category(
             scope.get("headers", [])
