@@ -5,7 +5,10 @@ from typing import Literal
 from app.config.settings import settings
 from app.core.mcp_token_verifier import MediAssistTokenVerifier
 from app.tools.patient_tools import get_my_patient_profile
-from app.tools.appointment_tools import get_my_appointments
+from app.tools.appointment_tools import (
+    get_my_appointments,
+    get_consultation_status,
+)
 from app.tools.doctor_tools import get_doctors
 from app.tools.availability_tools import get_doctor_availability
 from app.tools.booking_tools import hold_appointment_slot
@@ -125,4 +128,21 @@ async def book_appointment(
         idempotency_key=idempotency_key,
         consultation_mode=consultation_mode,
         reason_for_visit=reason_for_visit,
+    )
+
+@mcp.tool()
+async def my_appointments() -> dict:
+    """Retrieve appointments belonging to the authenticated patient."""
+    return await get_my_appointments()
+
+@mcp.tool()
+async def consultation_status(appointment_id: int) -> dict:
+    """
+    Retrieve the status and schedule of a consultation.
+
+    The authenticated user's permissions and appointment ownership
+    are enforced by the MediAssist API.
+    """
+    return await get_consultation_status(
+        appointment_id=appointment_id
     )
