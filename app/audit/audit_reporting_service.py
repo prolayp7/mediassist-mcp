@@ -1,3 +1,5 @@
+import json
+import re
 import sqlite3
 from datetime import date, timedelta
 from pathlib import Path
@@ -10,6 +12,52 @@ class AuditReportingService:
     MAX_PER_PAGE = 100
 
     TOOL_STATUSES = {"success", "failure"}
+    AUDIT_ARGUMENT_ALLOWLIST = {
+        "search_doctors": {
+            "page": int,
+            "per_page": int,
+            "sort": str,
+            "order": str,
+        },
+        "book_appointment": {
+            "consultation_mode": str,
+        },
+    }
+    ALLOWED_SORT_VALUES = {"name", "rating", "experience"}
+    ALLOWED_ORDER_VALUES = {"asc", "desc"}
+    ALLOWED_CONSULTATION_MODES = {"in_person", "video"}
+    SAFE_RESULT_SUMMARIES = {
+        "Tool completed successfully.",
+        "Tool execution failed.",
+    }
+    SENSITIVE_FIELD_PATTERN = re.compile(
+        r"password|passphrase|secret|token|credential|authorization|cookie"
+        r"|api[_-]?key|email|phone|mobile|address|date[_-]?of[_-]?birth"
+        r"|dob|patient|diagnos|medical|health|ssn|national[_-]?id|mrn"
+        r"|(^|[_-])name($|[_-])|full(name)?|first(name)?|last(name)?"
+        r"|given(name)?|family(name)?|display(name)?|search|query|reason"
+        r"|comment|note|prompt",
+        re.IGNORECASE,
+    )
+    SENSITIVE_TEXT_PATTERNS = (
+        re.compile(
+            r"\bBearer\s+[A-Za-z0-9._~+/=-]+",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"\b(?:access[_ -]?token|refresh[_ -]?token|api[_ -]?key"
+            r"|password|passphrase|secret|authorization|cookie)"
+            r"\s*[:=]\s*[^\s,;]+",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)",
+        ),
+    )
 
     def __init__(self) -> None:
         from app.config.settings import settings
@@ -169,7 +217,10 @@ class AuditReportingService:
             ).fetchall()
 
         return {
-            "items": [dict(row) for row in rows],
+            "items": [
+                self._sanitize_tool_record(dict(row))
+                for row in rows
+            ],
             "pagination": {
                 "page": page,
                 "per_page": per_page,
@@ -179,6 +230,116 @@ class AuditReportingService:
                 ) // per_page,
             },
         }
+
+    @classmethod
+    def _sanitize_tool_record(cls, record: dict[str, Any]) -> dict[str, Any]:
+        """Redact sensitive audit fields before records leave the service."""
+
+        record["arguments_json"] = cls._sanitize_arguments_json(
+            record.get("tool_name"),
+            record.get("arguments_json")
+        )
+        record["result_summary"] = cls._sanitize_result_summary(
+            record.get("result_summary")
+        )
+        return record
+
+    @classmethod
+    def _sanitize_arguments_json(
+        cls,
+        tool_name: Any,
+        value: Any,
+    ) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return "[REDACTED]"
+
+        try:
+            arguments = json.loads(value)
+        except (TypeError, ValueError):
+            return "[REDACTED]"
+
+        if not isinstance(arguments, dict):
+            return "[REDACTED]"
+
+        allowed_fields = (
+            cls.AUDIT_ARGUMENT_ALLOWLIST.get(tool_name, {})
+            if isinstance(tool_name, str)
+            else {}
+        )
+        sanitized = {}
+
+        for field, expected_type in allowed_fields.items():
+            candidate = arguments.get(field)
+
+            if expected_type is int:
+                if (
+                    not isinstance(candidate, int)
+                    or isinstance(candidate, bool)
+                ):
+                    continue
+            elif not isinstance(candidate, expected_type):
+                continue
+
+            if field == "page" and not 1 <= candidate <= 10000:
+                continue
+            if field == "per_page" and not 1 <= candidate <= 100:
+                continue
+            if field == "sort" and candidate not in cls.ALLOWED_SORT_VALUES:
+                continue
+            if field == "order" and candidate not in cls.ALLOWED_ORDER_VALUES:
+                continue
+            if (
+                field == "consultation_mode"
+                and candidate not in cls.ALLOWED_CONSULTATION_MODES
+            ):
+                continue
+
+            sanitized[field] = cls._redact_sensitive_value(candidate)
+
+        return json.dumps(
+            sanitized,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
+
+    @classmethod
+    def _sanitize_result_summary(cls, value: Any) -> str | None:
+        if value is None:
+            return value
+        if not isinstance(value, str):
+            return "Summary withheld for privacy."
+        if value == "":
+            return value
+        if value in cls.SAFE_RESULT_SUMMARIES:
+            return value
+
+        return "Summary withheld for privacy."
+
+    @classmethod
+    def _redact_sensitive_value(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: (
+                    "[REDACTED]"
+                    if cls.SENSITIVE_FIELD_PATTERN.search(str(key))
+                    else cls._redact_sensitive_value(item)
+                )
+                for key, item in value.items()
+            }
+
+        if isinstance(value, list):
+            return [
+                cls._redact_sensitive_value(item)
+                for item in value
+            ]
+
+        if isinstance(value, str):
+            for pattern in cls.SENSITIVE_TEXT_PATTERNS:
+                value = pattern.sub("[REDACTED]", value)
+
+        return value
 
     def list_auth_logs(
         self,
