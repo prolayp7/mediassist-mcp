@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from app.mcp_server import mcp
 from app.audit.auth_audit_middleware import AuthenticationAuditMiddleware
 from app.audit.rate_limit_middleware import RateLimitMiddleware
+from app.audit.routes.reporting import router as audit_reporting_router
 
 
 # Create the MCP Streamable HTTP application.
@@ -120,6 +121,8 @@ async def health_check():
         "status": "running"
     }
 
+# Internal audit reporting endpoints.
+app.include_router(audit_reporting_router)
 
 # Mount the MCP application.
 # Keep this after the normal FastAPI routes.

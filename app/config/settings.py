@@ -23,6 +23,8 @@ class Settings(BaseSettings):
         repr=False,
     )
 
+    mcp_audit_report_secret: str = Field(default="", repr=False)
+
     # MCP rate limiting
     mcp_rate_limit: int = Field(
         default=60,
