@@ -1,5 +1,3 @@
-import os
-
 import uvicorn
 from starlette.responses import JSONResponse
 
@@ -12,6 +10,7 @@ from app.mcp_server import mcp
 from app.audit.auth_audit_middleware import AuthenticationAuditMiddleware
 from app.audit.rate_limit_middleware import RateLimitMiddleware
 from app.audit.routes.reporting import router as audit_reporting_router
+from app.config.settings import settings
 
 
 # Create the MCP Streamable HTTP application.
@@ -130,13 +129,14 @@ app.mount("/", mcp_app)
 
 
 if __name__ == "__main__":
-
-    host = os.getenv("APP_HOST", "127.0.0.1")
-    port = int(os.getenv("APP_PORT", "8001"))
+    reload_enabled = (
+        settings.app_env.lower() == "development"
+        and settings.app_host.lower() in {"localhost", "127.0.0.1", "::1"}
+    )
 
     uvicorn.run(
         "app.main:app",
-        host=host,
-        port=port,
-        reload=True
+        host=settings.app_host,
+        port=settings.app_port,
+        reload=reload_enabled,
     )

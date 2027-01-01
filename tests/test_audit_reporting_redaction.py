@@ -34,10 +34,18 @@ class AuditReportingRedactionTests(unittest.TestCase):
         sanitized = AuditReportingService._redact_sensitive_value({
             "summary": "Contact test@example.invalid",
             "details": "Bearer test-token",
+            "credentials": (
+                "password=synthetic-password, "
+                "api_key: synthetic-key"
+            ),
+            "phone": "Call +1 (202) 555-0198",
         })
 
         self.assertEqual(sanitized["summary"], "Contact [REDACTED]")
         self.assertEqual(sanitized["details"], "[REDACTED]")
+        self.assertNotIn("synthetic-password", sanitized["credentials"])
+        self.assertNotIn("synthetic-key", sanitized["credentials"])
+        self.assertNotIn("+1 (202) 555-0198", sanitized["phone"])
 
     def test_preserves_allowlisted_arguments_and_drops_other_fields(self):
         arguments = json.dumps({

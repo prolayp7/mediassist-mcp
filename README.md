@@ -165,8 +165,7 @@ The MCP server will provide the following functionality.
 | Official MCP Python SDK | MCP protocol implementation |
 | Pydantic | Input and configuration validation |
 | HTTPX | Communication with MediAssist REST APIs |
-| SQLite | Local development audit storage |
-| PostgreSQL | Recommended production audit storage |
+| SQLite | Audit storage supported by the current implementation |
 | Uvicorn | ASGI application server |
 | python-dotenv | Environment variable management |
 | pytest | Automated security and integration tests |
@@ -600,8 +599,6 @@ MEDIASSIST_API_BASE_URL=http://localhost:8080/api/v1
 MCP_TRANSPORT=streamable-http
 MCP_PATH=/mcp
 
-MCP_AUTH_ENABLED=true
-
 MCP_RATE_LIMIT=60
 MCP_RATE_LIMIT_WINDOW=60
 
@@ -614,7 +611,7 @@ LOG_LEVEL=INFO
 
 These are development defaults.
 
-Production must use HTTPS, a secure authentication configuration, and an appropriate production audit database.
+Production must use HTTPS and a secure authentication configuration. The current audit logger and reporting service support SQLite only; PostgreSQL URLs are not supported.
 
 Never commit `.env` to Git.
 
@@ -671,23 +668,30 @@ Example:
 
 ```env
 APP_NAME=MediAssist MCP Server
+APP_ENV=production
 
 MEDIASSIST_API_BASE_URL=https://your-mediassist-domain.com/api/v1
 
 MCP_TRANSPORT=streamable-http
 MCP_PATH=/mcp
-
-MCP_AUTH_ENABLED=true
+MCP_RESOURCE_SERVER_URL=https://your-mcp-domain.com/mcp
 
 MCP_RATE_LIMIT=60
 MCP_RATE_LIMIT_WINDOW=60
 
 MCP_REQUEST_TIMEOUT=15
 
-AUDIT_DATABASE_URL=postgresql+asyncpg://user:password@localhost:5432/mediassist_mcp_audit
+AUDIT_DATABASE_URL=sqlite:///./logs/mcp_audit.db
 ```
 
 For production, load secrets from the deployment environment or a secret manager.
+MCP token verification is always enabled; there is no `MCP_AUTH_ENABLED` switch.
+Production must set `MCP_RESOURCE_SERVER_URL` to the externally reachable HTTPS
+URL, including the configured MCP path.
+The audit database currently uses SQLite, so production deployments must protect
+its persistent storage with restrictive filesystem permissions, encryption at
+rest, and appropriate backups. Do not configure PostgreSQL until support is
+implemented in both the audit logger and reporting service.
 
 ---
 
@@ -1346,7 +1350,9 @@ Do not store raw request headers.
 
 For development, SQLite can be used.
 
-For production, PostgreSQL is recommended.
+The current audit logger and reporting service use Python's SQLite driver and
+reject non-SQLite database URLs. PostgreSQL support must be implemented and
+tested before it can be used.
 
 The audit database is separate from the MediAssist business database.
 
@@ -1647,7 +1653,7 @@ For production deployment, use:
 - Nginx reverse proxy.
 - HTTPS certificates.
 - Secure environment variables.
-- PostgreSQL audit storage.
+- Encrypted, access-restricted persistent audit storage (currently SQLite only).
 - Redis for distributed rate limiting.
 - Process supervision using systemd or an equivalent service manager.
 

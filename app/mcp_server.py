@@ -17,8 +17,9 @@ from app.audit.rate_limit_middleware import RateLimitMiddleware
 from app.resources.clinic_faq import CLINIC_FAQ
 
 
-# Construct the MCP resource URL.
-mcp_resource_url = (
+# Use the public HTTPS URL in production; local development derives its URL
+# from the loopback bind configuration.
+mcp_resource_url = settings.mcp_resource_server_url or (
     f"http://{settings.app_host}:"
     f"{settings.app_port}{settings.mcp_path}"
 )
