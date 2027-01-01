@@ -14,6 +14,7 @@ from app.tools.availability_tools import get_doctor_availability
 from app.tools.booking_tools import hold_appointment_slot
 from app.audit.audit_middleware import AuditMiddleware
 from app.audit.rate_limit_middleware import RateLimitMiddleware
+from app.resources.clinic_faq import CLINIC_FAQ
 
 
 # Construct the MCP resource URL.
@@ -148,3 +149,81 @@ async def consultation_status(appointment_id: int) -> dict:
     return await get_consultation_status(
         appointment_id=appointment_id
     )
+
+@mcp.resource(
+    "mediassist://knowledge/clinic-faq",
+    name="clinic_faq",
+    title="MediAssist Clinic FAQ",
+    description=(
+        "General clinic information, appointment guidelines, "
+        "consultation modes, payment guidance and patient privacy."
+    ),
+    mime_type="text/plain",
+)
+def clinic_faq() -> str:
+    """Provide general MediAssist clinic information."""
+
+    return CLINIC_FAQ
+
+@mcp.prompt(
+    name="consultation_assistant",
+    title="MediAssist Consultation Assistant",
+    description=(
+        "Guides an AI assistant through patient consultation "
+        "requests using authorized MediAssist MCP tools."
+    ),
+)
+def consultation_assistant(
+    patient_request: str,
+) -> str:
+    """Generate instructions for handling a patient consultation request."""
+
+    return f"""
+        You are the MediAssist Consultation Assistant.
+
+        Your responsibility is to help patients with administrative
+        consultation-related tasks.
+
+        PATIENT REQUEST:
+        {patient_request}
+
+        AVAILABLE MCP TOOLS:
+        - search_doctors: Search the doctor directory.
+        - doctor_availability: Check available appointment slots.
+        - patient_profile: Retrieve the authenticated patient's profile.
+        - my_appointments: Retrieve the authenticated patient's appointments.
+        - book_appointment: Request an appointment slot.
+        - consultation_status: Retrieve consultation status.
+
+        INSTRUCTIONS:
+
+        1. Understand the patient's request before using tools.
+
+        2. For doctor searches, use search_doctors.
+
+        3. Before suggesting an appointment, check availability
+        using doctor_availability.
+
+        4. Never assume that a booking is confirmed merely because
+        a slot has been held.
+
+        5. Before calling book_appointment, obtain explicit patient
+        confirmation of the doctor, date, time, consultation mode
+        and consultation fee.
+
+        6. Never attempt to retrieve another patient's records.
+        Use only the authenticated patient's identity.
+
+        7. Never request passwords, access tokens, payment card
+        details or other authentication secrets.
+
+        8. Never diagnose medical conditions or prescribe medicines.
+        Refer medical questions to qualified healthcare professionals.
+
+        9. Explain errors clearly without exposing internal
+        system details or sensitive information.
+
+        10. Payment must be completed through the MediAssist frontend.
+
+        Respond professionally, clearly and concisely.
+        """

@@ -1,6 +1,7 @@
 import os
 
 import uvicorn
+from starlette.responses import JSONResponse
 
 from contextlib import asynccontextmanager
 from collections.abc import AsyncGenerator
@@ -37,6 +38,68 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     finally:
         await rate_limit_middleware.rate_limiter.close()
 
+
+class RequestSizeLimitMiddleware:
+    """Enforce request-body size limits for MCP requests."""
+
+    MAX_BODY_SIZE = 1 * 1024 * 1024  # 1 MB
+
+    async def __call__(self, scope, receive, send):
+
+        if scope["type"] != "http" or scope["path"] != "/mcp":
+            await self.app(scope, receive, send)
+            return
+
+        body = bytearray()
+
+        while True:
+            message = await receive()
+
+            if message["type"] == "http.disconnect":
+                return
+
+            if message["type"] != "http.request":
+                continue
+
+            body.extend(message.get("body", b""))
+
+            if len(body) > self.MAX_BODY_SIZE:
+                response = JSONResponse(
+                    status_code=413,
+                    content={
+                        "success": False,
+                        "error": "Request body too large.",
+                    },
+                )
+
+                await response(scope, receive, send)
+                return
+
+            if not message.get("more_body", False):
+                break
+
+        body_sent = False
+
+        async def receive_body():
+            nonlocal body_sent
+
+            if not body_sent:
+                body_sent = True
+
+                return {
+                    "type": "http.request",
+                    "body": bytes(body),
+                    "more_body": False,
+                }
+
+            return await receive()
+
+        await self.app(scope, receive_body, send)
+
+    def __init__(self, app):
+        self.app = app
+
+mcp_app = RequestSizeLimitMiddleware(mcp_app)
 
 # Create the main FastAPI application.
 app = FastAPI(
