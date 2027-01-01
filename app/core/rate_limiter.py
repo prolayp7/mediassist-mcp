@@ -7,7 +7,7 @@ from app.config.settings import settings
 
 
 class RedisRateLimiter:
-    """Distributed sliding-window rate limiter using Redis."""
+    """Distributed per-user, per-tool sliding-window rate limiter."""
 
     LUA_SCRIPT = """
     local key = KEYS[1]
@@ -42,14 +42,30 @@ class RedisRateLimiter:
         )
         self._closed = False
 
-    async def is_allowed(self, user_id: str) -> bool:
+    async def is_allowed(
+        self,
+        user_id: str,
+        tool_name: str,
+        limit: int | None = None,
+    ) -> bool:
+
         if self._closed:
             raise RuntimeError("Redis rate limiter is closed.")
 
         now = int(time.time() * 1000)
+
         window_ms = settings.mcp_rate_limit_window * 1000
 
-        key = f"mediassist:mcp:rate_limit:{user_id}"
+        effective_limit = (
+            limit
+            if limit is not None
+            else settings.mcp_default_tool_rate_limit
+        )
+
+        key = (
+            f"mediassist:mcp:rate_limit:"
+            f"{user_id}:{tool_name}"
+        )
 
         result = await self.redis.eval(
             self.LUA_SCRIPT,
@@ -57,13 +73,14 @@ class RedisRateLimiter:
             key,
             now,
             window_ms,
-            settings.mcp_rate_limit,
+            effective_limit,
             f"{now}:{uuid.uuid4().hex}",
         )
 
         return bool(result)
 
     async def close(self) -> None:
+
         if not self._closed:
             await self.redis.aclose()
             self._closed = True

@@ -36,6 +36,37 @@ class Settings(BaseSettings):
         le=86400,
     )
 
+        # MCP tool-specific rate limits (requests per window)
+    mcp_default_tool_rate_limit: int = Field(
+        default=60,
+        gt=0,
+        le=10000,
+    )
+
+    mcp_doctor_search_rate_limit: int = Field(
+        default=30,
+        gt=0,
+        le=10000,
+    )
+
+    mcp_availability_rate_limit: int = Field(
+        default=30,
+        gt=0,
+        le=10000,
+    )
+
+    mcp_booking_rate_limit: int = Field(
+        default=5,
+        gt=0,
+        le=10000,
+    )
+
+    mcp_status_rate_limit: int = Field(
+        default=10,
+        gt=0,
+        le=10000,
+    )
+
     mcp_redis_url: str = Field(
         default="redis://127.0.0.1:6379/0",
         min_length=1,
