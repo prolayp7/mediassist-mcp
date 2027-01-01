@@ -1,4 +1,4 @@
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,9 +24,23 @@ class Settings(BaseSettings):
     )
 
     # MCP rate limiting
-    mcp_rate_limit: int = 60
-    mcp_rate_limit_window: int = 60
-    mcp_redis_url: str = "redis://127.0.0.1:6379/0"
+    mcp_rate_limit: int = Field(
+        default=60,
+        gt=0,
+        le=10000,
+    )
+
+    mcp_rate_limit_window: int = Field(
+        default=60,
+        gt=0,
+        le=86400,
+    )
+
+    mcp_redis_url: str = Field(
+        default="redis://127.0.0.1:6379/0",
+        min_length=1,
+        repr=False,
+    )
 
     # MCP transport
     mcp_transport: str = "streamable-http"
@@ -44,6 +58,18 @@ class Settings(BaseSettings):
         extra="ignore",
         case_sensitive=False,
     )
+
+    @field_validator("mcp_redis_url")
+    @classmethod
+    def validate_redis_url(cls, value: str) -> str:
+        value = value.strip()
+
+        if not value.startswith(("redis://", "rediss://")):
+            raise ValueError(
+                "MCP Redis URL must use redis:// or rediss://."
+            )
+
+        return value
 
 
 settings = Settings()

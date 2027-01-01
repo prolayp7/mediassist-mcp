@@ -3,12 +3,13 @@ import os
 import uvicorn
 
 from contextlib import asynccontextmanager
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 
 from fastapi import FastAPI
 
 from app.mcp_server import mcp
 from app.audit.auth_audit_middleware import AuthenticationAuditMiddleware
+from app.audit.rate_limit_middleware import RateLimitMiddleware
 
 
 # Create the MCP Streamable HTTP application.
@@ -17,12 +18,24 @@ mcp_app = AuthenticationAuditMiddleware(
 )
 
 
-# Manage the MCP session lifecycle.
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+# Retrieve the registered rate-limit middleware.
+rate_limit_middleware = next(
+    middleware
+    for middleware in mcp._lowlevel_server.middleware
+    if isinstance(middleware, RateLimitMiddleware)
+)
 
-    async with mcp.session_manager.run():
-        yield
+
+# Manage application and MCP session lifecycle.
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+
+    try:
+        async with mcp.session_manager.run():
+            yield
+
+    finally:
+        await rate_limit_middleware.rate_limiter.close()
 
 
 # Create the main FastAPI application.

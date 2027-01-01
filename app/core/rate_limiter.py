@@ -40,10 +40,13 @@ class RedisRateLimiter:
             settings.mcp_redis_url,
             decode_responses=True,
         )
+        self._closed = False
 
     async def is_allowed(self, user_id: str) -> bool:
-        now = int(time.time() * 1000)
+        if self._closed:
+            raise RuntimeError("Redis rate limiter is closed.")
 
+        now = int(time.time() * 1000)
         window_ms = settings.mcp_rate_limit_window * 1000
 
         key = f"mediassist:mcp:rate_limit:{user_id}"
@@ -61,4 +64,6 @@ class RedisRateLimiter:
         return bool(result)
 
     async def close(self) -> None:
-        await self.redis.aclose()
+        if not self._closed:
+            await self.redis.aclose()
+            self._closed = True
