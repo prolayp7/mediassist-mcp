@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     # MCP rate limiting
     mcp_rate_limit: int = 60
     mcp_rate_limit_window: int = 60
+    mcp_redis_url: str = "redis://127.0.0.1:6379/0"
 
     # MCP transport
     mcp_transport: str = "streamable-http"

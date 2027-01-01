@@ -50,7 +50,16 @@ class AuditMiddleware:
 
             if getattr(result, "is_error", False):
                 status = "failure"
+
                 error_category = "tool_execution_error"
+
+                payload = self._extract_payload(result)
+
+                if isinstance(payload, dict):
+                    category = payload.get("error_category")
+
+                    if category == "rate_limited":
+                        error_category = "rate_limited"
 
             else:
                 payload = self._extract_payload(result)

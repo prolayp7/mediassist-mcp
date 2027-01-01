@@ -13,6 +13,7 @@ from app.tools.doctor_tools import get_doctors
 from app.tools.availability_tools import get_doctor_availability
 from app.tools.booking_tools import hold_appointment_slot
 from app.audit.audit_middleware import AuditMiddleware
+from app.audit.rate_limit_middleware import RateLimitMiddleware
 
 
 # Construct the MCP resource URL.
@@ -40,6 +41,7 @@ mcp = MCPServer(
     auth=auth_settings,
     middleware=[
         AuditMiddleware(),
+        RateLimitMiddleware(),
     ],
 )
 
