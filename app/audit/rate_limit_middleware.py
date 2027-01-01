@@ -36,8 +36,21 @@ class RateLimitMiddleware:
         params = ctx.params or {}
         tool_name = params.get("name")
 
-        if not isinstance(tool_name, str):
-            return await call_next(ctx)
+        if tool_name not in self.TOOL_LIMITS and tool_name not in {
+            "patient_profile",
+            "my_appointments",
+            "consultation_status",
+        }:
+            logger.warning("Unknown MCP tool requested.")
+            return CallToolResult(
+                content=[
+                    TextContent(
+                        type="text",
+                        text="Unknown tool.",
+                    )
+                ],
+                isError=True,
+            )
 
         access_token = get_access_token()
 

@@ -1,3 +1,4 @@
+import hashlib
 import time
 import uuid
 
@@ -52,9 +53,11 @@ class RedisRateLimiter:
         if self._closed:
             raise RuntimeError("Redis rate limiter is closed.")
 
-        now = int(time.time() * 1000)
+        if not isinstance(user_id, str) or not user_id or len(user_id) > 256:
+            raise ValueError("Invalid user ID.")
 
-        window_ms = settings.mcp_rate_limit_window * 1000
+        if not isinstance(tool_name, str) or not tool_name or len(tool_name) > 128:
+            raise ValueError("Invalid tool name.")
 
         effective_limit = (
             limit
@@ -62,9 +65,28 @@ class RedisRateLimiter:
             else settings.mcp_default_tool_rate_limit
         )
 
+        if (
+            not isinstance(effective_limit, int)
+            or isinstance(effective_limit, bool)
+            or effective_limit <= 0
+        ):
+            raise ValueError("Rate limit must be a positive integer.")
+
+        now = int(time.time() * 1000)
+
+        window_ms = settings.mcp_rate_limit_window * 1000
+
+        user_hash = hashlib.sha256(
+            user_id.encode("utf-8")
+        ).hexdigest()
+
+        tool_hash = hashlib.sha256(
+            tool_name.encode("utf-8")
+        ).hexdigest()
+
         key = (
             f"mediassist:mcp:rate_limit:"
-            f"{user_id}:{tool_name}"
+            f"{user_hash}:{tool_hash}"
         )
 
         result = await self.redis.eval(
