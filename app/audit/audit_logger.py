@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from pathlib import Path
 from datetime import datetime, timezone
@@ -41,6 +42,7 @@ class AuditLogger:
 
         backup_dir = self.database_path.parent / "backups"
         backup_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(backup_dir, 0o700)
 
         timestamp = datetime.now(timezone.utc).strftime(
             "%Y%m%dT%H%M%SZ"
@@ -55,9 +57,30 @@ class AuditLogger:
 
         try:
             source.backup(destination)
-        finally:
+
+            integrity_result = destination.execute(
+                "PRAGMA integrity_check"
+            ).fetchone()
+
+            if integrity_result[0] != "ok":
+                raise RuntimeError(
+                    "SQLite backup integrity verification failed."
+                )
+
+        except Exception:
             destination.close()
             source.close()
+
+            if backup_path.exists():
+                backup_path.unlink()
+
+            raise
+
+        else:
+            destination.close()
+            source.close()
+
+        os.chmod(backup_path, 0o600)
 
         return backup_path
 
@@ -76,6 +99,7 @@ class AuditLogger:
         ).isoformat()
 
         backup_path = self.create_backup()
+        self.cleanup_old_backups(retention_days=30)
 
         with self.get_connection() as connection:
             tool_cursor = connection.execute(
@@ -219,3 +243,47 @@ class AuditLogger:
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
+
+
+    def cleanup_old_backups(self, retention_days: int = 30) -> int:
+        """Remove expired backups while preserving the newest backup."""
+
+        if retention_days < 1:
+            raise ValueError("Backup retention must be at least one day.")
+
+        backup_dir = self.database_path.parent / "backups"
+
+        if not backup_dir.exists():
+            return 0
+
+        backups = [
+            path
+            for path in backup_dir.glob("mcp_audit_*.db")
+            if path.is_file()
+        ]
+
+        if len(backups) <= 1:
+            return 0
+
+        newest_backup = max(
+            backups,
+            key=lambda path: path.stat().st_mtime,
+        )
+
+        cutoff = (
+            datetime.now(timezone.utc).timestamp()
+            - retention_days * 24 * 60 * 60
+        )
+
+        deleted_count = 0
+
+        for backup_path in backups:
+
+            if backup_path == newest_backup:
+                continue
+
+            if backup_path.stat().st_mtime < cutoff:
+                backup_path.unlink()
+                deleted_count += 1
+
+        return deleted_count
