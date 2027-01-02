@@ -1,1889 +1,767 @@
 # MediAssist MCP Server
 
-A secure Model Context Protocol (MCP) server that allows AI assistants and AI agents to interact with MediAssist healthcare services through controlled, authenticated business functions.
+MediAssist MCP is a Python service that exposes a small, authenticated set of
+MediAssist healthcare application operations to MCP-compatible AI clients. It
+uses the official MCP Python SDK over Streamable HTTP and calls the MediAssist
+CodeIgniter API; it does not connect directly to MySQL.
 
-The MCP server acts as a secure communication layer between AI applications and the MediAssist backend.
+The platform has three separate services:
 
-It allows AI assistants to search approved healthcare information, find doctors, check availability, retrieve consultation information, submit booking requests, and check payment status without giving the AI direct access to the application database.
-
----
-
-# Table of Contents
-
-1. Project Overview
-2. What Is MCP?
-3. Project Objectives
-4. Technology Stack
-5. System Architecture
-6. Why We Use a Separate MCP Server
-7. Why We Use the CodeIgniter API
-8. Project Directory Structure
-9. Prerequisites
-10. Project Setup From Scratch
-11. Environment Configuration
-12. Authentication and Authorization
-13. User Identity and Patient Data Security
-14. MCP Tools
-15. MCP Resources
-16. MCP Prompts
-17. Communication With MediAssist Backend
-18. Audit Logging
-19. Rate Limiting and Execution Timeouts
-20. Error Handling
-21. Running the MCP Server
-22. Connecting an MCP Client
-23. Testing and Security Verification
-24. Deployment Considerations
-25. Documentation and Screenshots
-26. Future Improvements
-27. Troubleshooting
-28. Project Completion Checklist
-
----
-
-# 1. Project Overview
-
-MediAssist is a healthcare consultation platform built using:
-
-- CodeIgniter 4
-- PHP
-- MySQL
-- Bootstrap 5
-- jQuery
-- REST APIs
-
-The application handles user authentication, patient management, doctor management, availability, consultations, appointments, and payments.
-
-The objective of this project is to make selected MediAssist functionality available to AI assistants through the Model Context Protocol.
-
-Instead of allowing an AI model to communicate directly with the database, the MCP server exposes a limited set of approved tools.
-
-For example, a patient can ask:
-
-- Which doctors are available tomorrow?
-- Show my upcoming consultations.
-- What is the status of my consultation?
-- What is the clinic's cancellation policy?
-- Help me submit a consultation booking request.
-- Has my payment been completed?
-
-The AI assistant selects the appropriate MCP tool, the MCP server validates the request, and the MediAssist backend performs the required operation.
-
-## Main objectives
-
-- Build an independent MCP server.
-- Connect the MCP server to the existing MediAssist REST API.
-- Implement at least six MCP tools.
-- Implement at least one MCP resource.
-- Implement at least one MCP prompt.
-- Support remote communication using Streamable HTTP.
-- Secure remote access using authentication.
-- Enforce user identity and role-based authorization.
-- Prevent patients from accessing other patients' records.
-- Minimize the information returned to AI models.
-- Record every MCP tool invocation.
-- Implement rate limiting and execution timeouts.
-- Demonstrate a working MCP client connection.
-
----
-
-# 2. What Is MCP?
-
-MCP stands for Model Context Protocol.
-
-It is an open protocol that allows AI applications to communicate with external tools, services, and information sources through a standardized interface.
-
-Think of MCP as a common language between an AI assistant and an application.
-
-Without MCP, every AI application may need a different custom integration to communicate with MediAssist.
-
-With MCP, we expose standardized tools, resources, and prompts that compatible AI clients can discover and use.
-
-## Three important MCP concepts
-
-### 2.1 Tools
-
-Tools are functions that an AI assistant can execute.
-
-Examples:
-
-- Search clinic information.
-- Find available doctors.
-- Retrieve consultation status.
-- Submit a booking request.
-
-Tools can read information or perform actions.
-
-### 2.2 Resources
-
-Resources provide information that an AI assistant can read.
-
-Examples:
-
-- Clinic FAQs.
-- Consultation policies.
-- Cancellation policies.
-- Payment information.
-
-A resource is primarily intended to provide context rather than perform a business operation.
-
-### 2.3 Prompts
-
-Prompts are reusable instruction templates.
-
-For example, a consultation assistant prompt can instruct an AI model how to help patients find doctors, understand booking procedures, and retrieve consultation information.
-
----
-
-# 3. Project Objectives
-
-The MCP server will provide the following functionality.
-
-| Feature | Description |
+| Service | Main responsibility |
 |---|---|
-| MCP Tools | Expose MediAssist business functions |
-| MCP Resources | Provide approved clinic information |
-| MCP Prompts | Provide reusable AI instructions |
-| Remote Transport | Communicate through Streamable HTTP |
-| Authentication | Validate the identity of the calling user |
-| Authorization | Enforce user roles and permissions |
-| Data Protection | Prevent unauthorized patient information access |
-| Audit Logging | Record every tool invocation |
-| Rate Limiting | Limit excessive requests |
-| Input Validation | Validate all tool arguments |
-| Execution Timeout | Prevent long-running operations |
-| Error Handling | Return consistent and understandable errors |
+| [MediAssist PHP](https://github.com/prolayp7/mediassist) | User identity, roles, permissions, healthcare workflows, MySQL and business rules |
+| MediAssist MCP (this repository) | MCP transport, MCP-token verification, tool adapters, Redis rate limiting and SQLite audit logs |
+| [MediAssist AI](https://github.com/prolayp7/mediassist-ai) | Authorized document processing and vector indexing |
 
----
+**Important boundary:** MCP does not call the MediAssist AI service. An AI
+application can use this MCP server as a tool interface, while the separate AI
+service handles document indexing through PHP-authorized internal APIs.
 
-# 4. Technology Stack
+## Contents
 
-| Technology | Purpose |
+- [1. Current scope](#1-current-scope)
+- [2. Design decisions](#2-design-decisions)
+- [3. Architecture](#3-architecture)
+- [4. Authentication and request flow](#4-authentication-and-request-flow)
+- [5. Implemented MCP capabilities](#5-implemented-mcp-capabilities)
+- [6. Project structure](#6-project-structure)
+- [7. Local development setup](#7-local-development-setup)
+- [8. Configuration reference](#8-configuration-reference)
+- [9. Generate and configure secrets](#9-generate-and-configure-secrets)
+- [10. Run and connect locally](#10-run-and-connect-locally)
+- [11. Tests and verification](#11-tests-and-verification)
+- [12. Security controls](#12-security-controls)
+- [13. Coding standards](#13-coding-standards)
+- [14. Resolved issues and recorded hardening](#14-resolved-issues-and-recorded-hardening)
+- [15. Troubleshooting](#15-troubleshooting)
+- [16. Production notes](#16-production-notes)
+
+## 1. Current scope
+
+The current implementation provides:
+
+- Authenticated MCP Streamable HTTP at `/mcp`.
+- Seven MCP tools, one static clinic FAQ resource, and one consultation prompt.
+- MediAssist access-token introspection through PHP.
+- Forwarding of the authenticated user's short-lived MCP bearer token to PHP
+  for business API authorization.
+- A Redis-backed, per-user/per-tool sliding-window rate limiter.
+- SQLite persistence for tool and authentication-failure audit records.
+- Protected, read-only internal endpoints for PHP to retrieve audit records.
+
+This repository does **not** implement a patient-facing RAG/chat endpoint,
+knowledge-base search tool, payment-status tool, or a second copy of PHP
+business rules. The booking tool places a time-limited slot hold; payment must
+be completed through the MediAssist frontend and PHP/Stripe workflow.
+
+## 2. Design decisions
+
+| Decision | Why |
 |---|---|
-| Python | MCP server implementation |
-| FastAPI | HTTP application and supporting endpoints |
-| Official MCP Python SDK | MCP protocol implementation |
-| Pydantic | Input and configuration validation |
-| HTTPX | Communication with MediAssist REST APIs |
-| SQLite | Audit storage supported by the current implementation |
-| Uvicorn | ASGI application server |
-| python-dotenv | Environment variable management |
-| pytest | Automated security and integration tests |
+| Keep MCP separate from PHP | The MCP protocol and Python dependencies can evolve independently from the healthcare application. |
+| Call PHP APIs instead of MySQL | PHP remains the business and authorization boundary. MCP must not bypass ownership checks, booking rules, or payment state transitions. |
+| Bind an MCP token to a user | Each MCP tool call is attributable to an authenticated user. PHP can independently enforce permissions and record ownership. |
+| Use a distinct introspection secret | `MCP_INTROSPECTION_SECRET` authenticates the MCP service to PHP; it is not a user's access token and must not be sent to an MCP client. |
+| Use a separate audit-report secret | PHP's read-only audit requests use `MCP_AUDIT_REPORT_SECRET`, limiting the purpose of each shared service credential. |
+| Use Redis for rate limits | A shared Redis counter works across MCP workers; an in-process counter would not provide consistent limits across instances. Redis failure is closed as a temporary service error, not an in-memory bypass. |
+| Use SQLite for the current audit implementation | The logger and reporting service use Python's SQLite driver. PostgreSQL URLs are not supported by this implementation. |
+| Keep MCP separate from the AI indexing service | MCP exposes user-authorized business tools. The AI service has a distinct PHP-authorized document-indexing contract and Qdrant integration. |
+| Require confirmation before booking | Holding a slot is consequential. The tool description and prompt tell the client to obtain explicit confirmation and explain that payment remains outstanding. |
 
-The MCP implementation will use the official Python MCP SDK rather than implementing the MCP protocol manually.
+The confirmation instruction is not a cryptographic consent record: the MCP
+server does not receive a separate confirmation token. MCP clients must enforce
+the confirmation step in their user interaction, and PHP remains responsible
+for validating the booking and payment lifecycle.
 
-FastAPI will provide the surrounding HTTP application capabilities, while the MCP SDK will handle MCP protocol communication.
+## 3. Architecture
 
-The MCP server and the MediAssist AI service will remain separate services.
+### 3.1 High-level design (HLD)
 
----
+```mermaid
+flowchart LR
+    User["Patient / user"] --> Assistant["AI application"]
+    Assistant --> Client["MCP client"]
+    Client -->|"Streamable HTTP + MCP bearer token"| MCP["MediAssist MCP"]
 
-# 5. System Architecture
+    MCP -->|"Token introspection + X-MCP-Service-Key"| PHP["MediAssist PHP API"]
+    MCP -->|"User-scoped bearer token + business request"| PHP
+    PHP --> MySQL[("MediAssist MySQL")]
 
-## 5.1 High-Level Architecture
+    MCP -->|"Per-user, per-tool counters"| Redis[("Redis")]
+    MCP -->|"Tool and auth audit records"| Audit[("SQLite audit database")]
+    PHP -->|"X-MCP-Audit-Key: read-only audit reports"| MCP
 
-```text
-                  USER
-                    |
-                    |
-                    v
-             AI APPLICATION
-          Cursor / Claude / Agent
-                    |
-                    |
-                    v
-              MCP CLIENT
-                    |
-                    |
-           Streamable HTTP
-                    |
-                    v
-       +-------------------------+
-       |    MediAssist MCP       |
-       |       Server            |
-       |-------------------------|
-       |                         |
-       | Authentication         |
-       | Authorization          |
-       | MCP Tools               |
-       | MCP Resources           |
-       | MCP Prompts             |
-       | Input Validation        |
-       | Rate Limiting           |
-       | Audit Logging           |
-       |                         |
-       +-------------------------+
-                    |
-                    |
-              HTTPS / JWT
-                    |
-                    v
-       +-------------------------+
-       |    MediAssist API       |
-       |    CodeIgniter 4        |
-       |-------------------------|
-       | Authentication         |
-       | RBAC                    |
-       | Patient Management      |
-       | Doctor Management       |
-       | Availability            |
-       | Consultations           |
-       | Booking                 |
-       | Payments                |
-       +-------------------------+
-                    |
-                    |
-                    v
-                 MySQL
+    PHP -->|"Scoped Ed25519 RAG operations"| AI["MediAssist AI indexing service"]
+    AI -->|"Authorization, file, lifecycle and result callbacks"| PHP
+    AI --> Qdrant[("Qdrant")]
+    AI --> Gemini["Gemini embeddings (when enabled)"]
 ```
 
-## 5.2 Request Flow
+The AI client uses MCP to call selected business tools. The Python AI service
+shown separately is for document indexing and does not receive MCP tool calls.
 
-Consider a patient asking:
+### 3.2 Low-level design (LLD)
 
-"Show my upcoming consultations."
+```mermaid
+flowchart TB
+    subgraph MCP["MediAssist MCP"]
+        MAIN["app/main.py<br/>FastAPI health and internal audit routes<br/>mounts MCP Streamable HTTP"]
+        SERVER["app/mcp_server.py<br/>MCP tools, resource, prompt and AuthSettings"]
+        VERIFY["MediAssistTokenVerifier"]
+        INTROSPECT["MCPTokenIntrospectionClient"]
+        TOOLS["app/tools/*<br/>tool-specific validation and API mapping"]
+        API["MediAssistAPIClient<br/>fixed base URL, per-request bearer token"]
+        AUTH_AUDIT["AuthenticationAuditMiddleware"]
+        TOOL_AUDIT["AuditMiddleware"]
+        LIMIT["RateLimitMiddleware"]
+        SQLITE[("SQLite audit tables")]
+        REDIS[("Redis sorted-set windows")]
 
-The following process takes place:
+        MAIN --> SERVER
+        SERVER --> VERIFY
+        VERIFY --> INTROSPECT
+        SERVER --> TOOLS
+        TOOLS --> API
+        SERVER --> TOOL_AUDIT
+        SERVER --> LIMIT
+        MAIN --> AUTH_AUDIT
+        TOOL_AUDIT --> SQLITE
+        AUTH_AUDIT --> SQLITE
+        LIMIT --> REDIS
+    end
 
-1. The user sends a message to an AI assistant.
-2. The AI assistant identifies that it needs consultation information.
-3. The MCP client invokes `list_my_consultations`.
-4. The MCP server receives the authenticated user's token.
-5. The MCP server validates the token and identifies the user.
-6. The server checks whether the user is allowed to access this tool.
-7. The MCP server calls the MediAssist API using the same user's identity.
-8. CodeIgniter independently validates the JWT.
-9. CodeIgniter retrieves only consultations belonging to that user.
-10. The MCP server removes unnecessary fields and sensitive information.
-11. The result is returned to the MCP client.
-12. The AI assistant explains the result to the patient.
-13. The MCP server records the invocation in its audit log.
+    subgraph PHP["MediAssist PHP (CodeIgniter)"]
+        ROUTES["Versioned API routes"]
+        AUTH["MCP token issue/introspection<br/>JWT authentication"]
+        DOMAIN["Healthcare API controllers and services"]
+        DB[("MySQL")]
+        ROUTES --> AUTH
+        ROUTES --> DOMAIN --> DB
+    end
 
-The AI model never receives direct database access.
+    INTROSPECT -->|"POST /api/v1/auth/mcp-introspect<br/>X-MCP-Service-Key"| AUTH
+    API -->|"Authorized business endpoint<br/>MCP-scoped Bearer token"| DOMAIN
+```
 
----
+### 3.3 Request sequence
 
-# 6. Why We Use a Separate MCP Server
+```mermaid
+sequenceDiagram
+    actor User
+    participant PHP as MediAssist PHP
+    participant Client as MCP client
+    participant MCP as MediAssist MCP
+    participant Redis
+    participant DB as PHP business API / MySQL
 
-The MCP server is maintained independently from the main MediAssist application.
+    User->>PHP: Sign in using the MediAssist application
+    PHP-->>User: Normal PHP access token
+    Client->>PHP: POST /api/v1/auth/mcp-token with normal Bearer token
+    PHP-->>Client: Short-lived MCP access token (scope mcp:tools)
+    Client->>MCP: MCP request + MCP access token
+    MCP->>PHP: POST /api/v1/auth/mcp-introspect + X-MCP-Service-Key
+    PHP-->>MCP: Active subject, scope and expiration or rejection
+    MCP->>Redis: Check user/tool rate limit
+    Redis-->>MCP: Allowed or limited
+    MCP->>DB: Business API request + user's MCP-scoped token
+    DB-->>MCP: PHP-authorized response
+    MCP->>MCP: Store sanitized audit summary
+    MCP-->>Client: MCP tool result
+```
 
-There are several advantages.
+The MCP service authenticates a token through PHP. It does not decide that a
+patient owns a particular appointment; PHP must perform that authorization
+again on every business API request.
 
-### Separation of responsibilities
+## 4. Authentication and request flow
 
-CodeIgniter handles healthcare business operations.
+### 4.1 User token and MCP token
 
-Python handles MCP communication and AI integration.
+1. The user signs in to MediAssist and receives a normal PHP access token.
+2. The client exchanges that token with
+   `POST /api/v1/auth/mcp-token`.
+3. PHP returns a short-lived MCP access token with the `mcp:tools` scope.
+4. The MCP client sends that MCP token as `Authorization: Bearer ...` to
+   `/mcp`.
+5. The MCP SDK calls `MediAssistTokenVerifier`. The verifier asks PHP to
+   introspect the token using `POST /api/v1/auth/mcp-introspect` and the
+   `X-MCP-Service-Key` header.
+6. On each tool call, MCP forwards the same user-bound MCP token to the PHP
+   business API. PHP validates the token and checks its own role, permission,
+   and object ownership rules.
 
-### Independent deployment
+The MCP server requires the `mcp:tools` scope. It does not use a shared
+administrator identity.
 
-The MCP server can be deployed, updated, or scaled without modifying the main application.
+### 4.2 Credential separation
 
-### Better security boundaries
+| Credential | Used by | Purpose |
+|---|---|---|
+| Normal PHP access token | User/client to PHP token exchange | Authenticates the user to request a scoped MCP token |
+| Short-lived MCP access token | MCP client, then MCP to PHP API | Identifies the user and authorizes `mcp:tools` operations |
+| `MCP_INTROSPECTION_SECRET` | MCP to PHP introspection | Authenticates the MCP service to the introspection endpoint |
+| `MCP_AUDIT_REPORT_SECRET` | PHP to MCP audit routes | Authenticates PHP's internal read-only audit requests |
+| PHP `JWT_SECRET` | PHP only | Signs and validates PHP JWTs; do not use it as either MCP service secret |
+| RAG Ed25519 keys | PHP and MediAssist AI | Authorize the separate document-indexing workflow; not needed by this MCP server |
 
-The MCP server does not need direct access to the MediAssist MySQL database.
+Never put any of these values in a prompt, MCP tool result, source file, or
+committed client configuration.
 
-### Easier AI integration
+## 5. Implemented MCP capabilities
 
-Other MCP-compatible applications can connect to the same server without requiring separate integrations.
+The tool registration is in `app/mcp_server.py`; tool adapters are under
+`app/tools/`.
 
-### Future scalability
+| MCP name | Inputs | PHP API called | Behavior |
+|---|---|---|---|
+| `mcp_server_status` | None | None | Returns a diagnostic status response. |
+| `patient_profile` | None | `GET patients/me` | Retrieves the profile for the authenticated patient. No caller-supplied patient ID. |
+| `my_appointments` | None | `GET appointments/patient/me` | Retrieves appointments for the authenticated patient. |
+| `search_doctors` | `search`, optional `specialization`, `page`, `per_page`, `sort`, `order` | `GET doctors/directory` | Validates pagination and positive specialization IDs; PHP supplies the directory response. |
+| `doctor_availability` | `doctor_profile_id`, `date` | `GET doctors/{id}/availability/slots` | Requests slots for a positive doctor profile ID and non-empty date; PHP validates business availability. |
+| `book_appointment` | `availability_slot_id`, `idempotency_key`, `consultation_mode`, optional `reason_for_visit` | `POST appointments/hold` | Requests an idempotent slot hold for the authenticated patient. It does not complete payment or guarantee confirmation. |
+| `consultation_status` | `appointment_id` | `GET appointments/{id}` | Returns a limited appointment status/schedule shape; PHP checks user authorization. |
 
-The same MCP server can later support multiple AI assistants and agent applications.
+The booking idempotency key must be 16-100 characters. Consultation mode is
+`in_person` or `video`. Before invoking the tool, the client should show the
+doctor, date/time, mode, fee, and hold/payment conditions and obtain explicit
+user confirmation. The user completes payment in the MediAssist frontend.
 
----
+### Resource
 
-# 7. Why We Use the CodeIgniter API Instead of Direct Database Access
+`mediassist://knowledge/clinic-faq` returns the static, general clinic
+information in `app/resources/clinic_faq.py`. It contains administrative
+information and a medical disclaimer; it is not patient-specific knowledge
+retrieval.
 
-There are two possible approaches.
+### Prompt
 
-**Approach A: Direct database access**
+`consultation_assistant` is registered in `app/mcp_server.py`. It guides the
+AI client to use the available tools, ask for booking confirmation, protect
+patient privacy, avoid asking for credentials, and avoid diagnosis or
+prescription. A prompt is guidance, not an authorization control; server and
+PHP checks remain authoritative.
 
-The MCP server connects directly to MySQL using a restricted database account.
-
-**Approach B: Secured REST API**
-
-The MCP server communicates with the existing CodeIgniter application through authenticated REST endpoints.
-
-We choose Approach B.
-
-Reasons:
-
-1. CodeIgniter already contains the business rules.
-2. Authentication and authorization are already implemented.
-3. Patient ownership checks remain inside the backend.
-4. Booking validation remains centralized.
-5. Payment verification remains inside the payment module.
-6. Database credentials do not need to be shared with the MCP service.
-7. The same API can serve the web application and MCP server.
-
-The MCP server will not implement its own copy of the consultation or payment business logic.
-
-It will call the existing APIs.
-
----
-
-# 8. Project Directory Structure
-
-Create a separate project named `mediassist-mcp`.
-
-Recommended structure:
+## 6. Project structure
 
 ```text
 mediassist-mcp/
-│
 ├── app/
-│   ├── __init__.py
-│   │
-│   ├── config/
-│   │   ├── __init__.py
-│   │   └── settings.py
-│   │
-│   ├── core/
-│   │   ├── __init__.py
-│   │   ├── authentication.py
-│   │   ├── authorization.py
-│   │   ├── rate_limiter.py
-│   │   └── audit.py
-│   │
+│   ├── audit/
+│   │   ├── audit_logger.py                 SQLite schema, writes, backups and cleanup
+│   │   ├── audit_middleware.py             Sanitized MCP tool-call audit records
+│   │   ├── auth_audit_middleware.py        HTTP authentication-failure records
+│   │   ├── audit_reporting_service.py      Read-only, filtered and redacted audit queries
+│   │   ├── rate_limit_middleware.py        Per-tool rate-limit policy
+│   │   └── routes/reporting.py             Protected internal audit HTTP endpoints
 │   ├── clients/
-│   │   ├── __init__.py
-│   │   └── mediassist_api.py
-│   │
+│   │   ├── mcp_introspection.py            PHP MCP-token introspection client
+│   │   └── mediassist_api.py               Authenticated PHP API HTTP client
+│   ├── config/settings.py                  Pydantic environment parsing and validation
+│   ├── core/
+│   │   ├── mcp_token_verifier.py           MCP SDK token verifier backed by PHP
+│   │   └── rate_limiter.py                 Atomic Redis sliding-window limiter
+│   ├── resources/clinic_faq.py             Static general clinic FAQ resource text
 │   ├── tools/
-│   │   ├── __init__.py
-│   │   ├── knowledge.py
-│   │   ├── doctors.py
-│   │   ├── consultations.py
-│   │   ├── bookings.py
-│   │   └── payments.py
-│   │
-│   ├── resources/
-│   │   ├── __init__.py
-│   │   └── clinic_faq.py
-│   │
-│   ├── prompts/
-│   │   ├── __init__.py
-│   │   └── consultation_assistant.py
-│   │
-│   ├── mcp_server.py
-│   └── main.py
-│
-├── logs/
-│   └── .gitkeep
-│
-├── docs/
-│   └── architecture.md
-│
-├── screenshots/
-│
+│   │   ├── appointment_tools.py            Own appointments and consultation status
+│   │   ├── availability_tools.py           Doctor slot lookup
+│   │   ├── booking_tools.py                Idempotent appointment slot-hold request
+│   │   ├── doctor_tools.py                 Doctor directory search
+│   │   └── patient_tools.py                Current patient's own profile
+│   ├── mcp_server.py                       MCP server, auth settings, tools/resource/prompt
+│   └── main.py                             FastAPI app, health route, MCP mount and lifecycle
 ├── tests/
-│   ├── __init__.py
-│   ├── test_authentication.py
-│   ├── test_authorization.py
-│   ├── test_tools.py
-│   └── test_patient_isolation.py
-│
-├── .env
-├── .env.example
-├── .gitignore
-├── requirements.txt
-└── README.md
+│   ├── test_settings_security.py           URL, bind and production settings checks
+│   ├── test_audit_reporting_boundaries.py  Service-key, query and reporting boundary tests
+│   └── test_audit_reporting_redaction.py   Audit privacy and sanitization tests
+├── logs/                                   Local SQLite audit DB and backup directory
+├── requirements.txt                        Declared Python dependencies
+├── requirements.lock.txt                   Pinned dependency set
+├── .env.example                            Safe but incomplete/legacy example values
+├── .gitignore                              Local environment and generated-file ignores
+├── other.txt                               Early architecture decisions; not runtime configuration
+├── LICENSE                                 Apache License 2.0
+└── README.md                               This document
 ```
 
-## Directory responsibilities
+`app/prompts/` currently contains only the Python package initializer. The
+implemented prompt is registered directly in `app/mcp_server.py`.
 
-### app/config
+`other.txt` is an early planning note. Its PostgreSQL production-audit and
+server-enforced booking-confirmation statements do not describe the current
+implementation: audit persistence is SQLite-only, and the booking confirmation
+is a client/prompt workflow instruction rather than a separate server-verified
+consent artifact.
 
-Contains environment configuration and application settings.
+## 7. Local development setup
 
-### app/core
+### 7.1 Prerequisites
 
-Contains shared functionality:
+- Python 3.11 or newer (use the same supported Python version as the target
+  deployment).
+- Git and `python3 -m venv`.
+- Redis available at the configured URL. Redis is required for tool calls;
+  there is no in-memory fallback.
+- A running MediAssist PHP API and a development MySQL database. Follow the
+  [PHP repository's setup instructions](https://github.com/prolayp7/mediassist#8-development-setup)
+  first.
+- OpenSSL for generating local service secrets.
+- `curl` for the local health check.
 
-- Authentication.
-- Authorization.
-- Rate limiting.
-- Audit logging.
+The MediAssist AI indexing service and Qdrant are **not** prerequisites for
+using this MCP server.
 
-### app/clients
+### 7.2 Clone and install Python dependencies
 
-Contains the HTTP client used to communicate with MediAssist.
-
-### app/tools
-
-Contains MCP tool implementations.
-
-### app/resources
-
-Contains MCP resources such as clinic FAQs and policies.
-
-### app/prompts
-
-Contains reusable MCP prompt templates.
-
-### app/mcp_server.py
-
-Registers MCP tools, resources, and prompts.
-
-### app/main.py
-
-Starts the application and configures the HTTP transport.
-
----
-
-# 9. Prerequisites
-
-Before creating the MCP server, install the following.
-
-## 9.1 Operating System
-
-Ubuntu Linux 22.04 or newer is recommended.
-
-## 9.2 Python
-
-Python 3.11 or newer is recommended.
-
-Check:
+From the parent directory where you keep project checkouts:
 
 ```bash
-python3 --version
-```
-
-## 9.3 Git
-
-Check:
-
-```bash
-git --version
-```
-
-## 9.4 MediAssist Backend
-
-The existing CodeIgniter application must be running.
-
-For local development:
-
-```text
-http://localhost:8080
-```
-
-The MCP server must be able to communicate with the backend.
-
-If the services run in separate containers, use the appropriate Docker service hostname instead of `localhost`.
-
-## 9.5 Required API capabilities
-
-The following backend functionality should be available:
-
-- User authentication.
-- Current-user information.
-- Doctor listing.
-- Doctor availability.
-- Consultation listing.
-- Consultation details.
-- Booking creation.
-- Payment status.
-- Knowledge-base search.
-
-The exact endpoint names must match the existing CodeIgniter routes.
-
-Do not assume that an API endpoint exists simply because an MCP tool needs it. Add or adapt secured CodeIgniter endpoints where necessary.
-
----
-
-# 10. Project Setup From Scratch
-
-## Step 1: Create the project
-
-```bash
-cd ~/Projects
-
-mkdir mediassist-mcp
-
+git clone https://github.com/prolayp7/mediassist-mcp.git
 cd mediassist-mcp
-```
-
-## Step 2: Create a virtual environment
-
-```bash
+python3 --version
 python3 -m venv .venv
-```
-
-Activate it:
-
-```bash
 source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.lock.txt
 ```
 
-Verify:
+On Windows PowerShell, activate with:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+Confirm the interpreter belongs to this checkout:
 
 ```bash
 which python
 python --version
 ```
 
-## Step 3: Upgrade pip
+### 7.3 Create private local configuration
+
+Copy the example, then edit the private `.env` from the repository root:
 
 ```bash
-python -m pip install --upgrade pip
+cp .env.example .env
 ```
 
-## Step 4: Create project directories
+The checked-in `.env.example` is not a complete working local configuration:
+it omits the required introspection secret and currently shows a PostgreSQL
+audit URL, which the SQLite-only audit implementation rejects. Set
+`AUDIT_DATABASE_URL=sqlite:///./logs/mcp_audit.db` and add the settings listed
+in [Configuration reference](#8-configuration-reference). A minimal local
+configuration is:
 
-```bash
-mkdir -p app/config
-mkdir -p app/core
-mkdir -p app/clients
-mkdir -p app/tools
-mkdir -p app/resources
-mkdir -p app/prompts
-mkdir -p logs
-mkdir -p docs
-mkdir -p screenshots
-mkdir -p tests
-```
-
-Create Python package files:
-
-```bash
-touch app/__init__.py
-
-touch app/config/__init__.py
-touch app/core/__init__.py
-touch app/clients/__init__.py
-touch app/tools/__init__.py
-touch app/resources/__init__.py
-touch app/prompts/__init__.py
-touch tests/__init__.py
-```
-
-## Step 5: Install dependencies
-
-Create `requirements.txt`.
-
-The project requires:
-
-```text
-mcp[cli]
-fastapi
-uvicorn[standard]
-httpx
-pydantic
-pydantic-settings
-python-dotenv
-```
-
-Install:
-
-```bash
-pip install -r requirements.txt
-```
-
-After the initial installation, pin the tested dependency versions before committing the project.
-
-For reproducible installations, maintain a lock file or a fully pinned requirements file.
-
-## Step 6: Create the environment file
-
-Create `.env`:
-
-```env
+```dotenv
 APP_NAME=MediAssist MCP Server
 APP_ENV=development
 APP_HOST=127.0.0.1
 APP_PORT=8001
 
-MEDIASSIST_API_BASE_URL=http://localhost:8080/api/v1
-
-MCP_TRANSPORT=streamable-http
+MEDIASSIST_API_BASE_URL=http://127.0.0.1:8080/api/v1
+MEDIASSIST_JWT_ISSUER=http://localhost:8080
+MCP_INTROSPECTION_SECRET=replace-with-a-generated-secret
+MCP_AUDIT_REPORT_SECRET=replace-with-a-different-generated-secret
+MCP_REQUEST_TIMEOUT=15
 MCP_PATH=/mcp
 
-MCP_RATE_LIMIT=60
+MCP_REDIS_URL=redis://127.0.0.1:6379/0
 MCP_RATE_LIMIT_WINDOW=60
-
-MCP_REQUEST_TIMEOUT=15
+MCP_DEFAULT_TOOL_RATE_LIMIT=60
+MCP_DOCTOR_SEARCH_RATE_LIMIT=30
+MCP_AVAILABILITY_RATE_LIMIT=30
+MCP_BOOKING_RATE_LIMIT=5
+MCP_STATUS_RATE_LIMIT=10
 
 AUDIT_DATABASE_URL=sqlite:///./logs/mcp_audit.db
-
 LOG_LEVEL=INFO
 ```
 
-These are development defaults.
+Replace both secret placeholders with independently generated values from
+[Generate and configure secrets](#9-generate-and-configure-secrets). Share
+only the matching service key with PHP; do not copy unrelated credentials
+from another service's `.env`.
 
-Production must use HTTPS and a secure authentication configuration. The current audit logger and reporting service support SQLite only; PostgreSQL URLs are not supported.
+### 7.4 Prepare Redis and PHP
 
-Never commit `.env` to Git.
-
-## Step 7: Create `.gitignore`
-
-```gitignore
-.venv/
-__pycache__/
-*.py[cod]
-
-.env
-.env.*
-!.env.example
-
-logs/*
-!logs/.gitkeep
-
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-
-.idea/
-.vscode/
-```
-
-## Step 8: Initialize Git
+Start Redis bound to loopback in a separate terminal:
 
 ```bash
-git init
-
-git add .
-
-git commit -m "Initial MediAssist MCP server structure"
+redis-server --bind 127.0.0.1 --port 6379
 ```
 
----
+Verify Redis:
 
-# 11. Environment Configuration
-
-Application configuration should be loaded from environment variables.
-
-Do not hardcode:
-
-- JWT secrets.
-- API credentials.
-- Passwords.
-- Private keys.
-- Database credentials.
-- Authentication tokens.
-
-The `.env.example` file should contain placeholder values only.
-
-Example:
-
-```env
-APP_NAME=MediAssist MCP Server
-APP_ENV=production
-
-MEDIASSIST_API_BASE_URL=https://your-mediassist-domain.com/api/v1
-
-MCP_TRANSPORT=streamable-http
-MCP_PATH=/mcp
-MCP_RESOURCE_SERVER_URL=https://your-mcp-domain.com/mcp
-
-MCP_RATE_LIMIT=60
-MCP_RATE_LIMIT_WINDOW=60
-
-MCP_REQUEST_TIMEOUT=15
-
-AUDIT_DATABASE_URL=sqlite:///./logs/mcp_audit.db
+```bash
+redis-cli -h 127.0.0.1 -p 6379 ping
 ```
 
-For production, load secrets from the deployment environment or a secret manager.
-MCP token verification is always enabled; there is no `MCP_AUTH_ENABLED` switch.
-Production must set `MCP_RESOURCE_SERVER_URL` to the externally reachable HTTPS
-URL, including the configured MCP path.
-The audit database currently uses SQLite, so production deployments must protect
-its persistent storage with restrictive filesystem permissions, encryption at
-rest, and appropriate backups. Do not configure PostgreSQL until support is
-implemented in both the audit logger and reporting service.
+Expected response:
 
----
-
-# 12. Authentication and Authorization
-
-Security is one of the most important parts of this project.
-
-The MCP server must know which user is making a request.
-
-It must not execute every request using a shared administrator account.
-
-## 12.1 Authentication flow
-
-The user authenticates with MediAssist.
-
-The existing CodeIgniter authentication system issues an access token.
-
-The MCP client sends the user's token when communicating with the MCP server.
-
-Example HTTP header:
-
-```http
-Authorization: Bearer USER_ACCESS_TOKEN
+```text
+PONG
 ```
 
-The MCP server validates the token and obtains the authenticated identity.
+Complete the PHP application's database and `.env` setup using its own
+[development instructions](https://github.com/prolayp7/mediassist#8-development-setup).
+Then, from the PHP repository root, start it with:
 
-It then forwards the same user's access token to the CodeIgniter API.
+```bash
+php spark serve --host 127.0.0.1 --port 8080
+```
 
-Example:
+In another PHP terminal, `php spark routes` can confirm that the MCP token
+issue and introspection routes are present. Configure the PHP audit-report
+base URL and matching audit secret in its `.env` as documented in the PHP
+README. Do not copy the PHP database credentials into this MCP repository.
 
-```http
-GET /api/v1/appointments/patient/me
+## 8. Configuration reference
 
-Authorization: Bearer USER_ACCESS_TOKEN
+These are environment names read by `app/config/settings.py`. Values below
+are local examples, not production values.
+
+| Variable | Local example / default | Purpose |
+|---|---|---|
+| `APP_NAME` | `MediAssist MCP Server` | FastAPI application name |
+| `APP_ENV` | `development` | Non-loopback binds are rejected unless this is `production` or `prod` |
+| `APP_HOST` | `127.0.0.1` | Local bind address; do not use `0.0.0.0` for development |
+| `APP_PORT` | `8001` | MCP HTTP port |
+| `MEDIASSIST_API_BASE_URL` | `http://127.0.0.1:8080/api/v1` | PHP API base; remote URLs must use HTTPS |
+| `MEDIASSIST_JWT_ISSUER` | Match PHP's configured JWT issuer, often `http://localhost:8080` locally | Issuer advertised to MCP auth settings |
+| `MCP_INTROSPECTION_SECRET` | Generate a unique 32-byte random value | Required by the PHP introspection client; also set the same value in PHP |
+| `MCP_AUDIT_REPORT_SECRET` | Generate a different unique 32-byte random value | Authenticates PHP audit-report requests; set the same value in PHP |
+| `MCP_REQUEST_TIMEOUT` | `15` | PHP HTTP request timeout in seconds |
+| `MCP_PATH` | `/mcp` | MCP endpoint path used by auth/resource configuration |
+| `MCP_RESOURCE_SERVER_URL` | Leave unset locally; production must use `https://host/mcp` | Public MCP resource URL; production requires HTTPS and the configured path |
+| `MCP_REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis connection for rate limiting; supports `redis://` and `rediss://` |
+| `MCP_RATE_LIMIT_WINDOW` | `60` | Sliding-window length in seconds |
+| `MCP_DEFAULT_TOOL_RATE_LIMIT` | `60` | Default number of calls per user/tool/window |
+| `MCP_DOCTOR_SEARCH_RATE_LIMIT` | `30` | `search_doctors` calls per user/window |
+| `MCP_AVAILABILITY_RATE_LIMIT` | `30` | `doctor_availability` calls per user/window |
+| `MCP_BOOKING_RATE_LIMIT` | `5` | `book_appointment` calls per user/window |
+| `MCP_STATUS_RATE_LIMIT` | `10` | `mcp_server_status` calls per user/window |
+| `AUDIT_DATABASE_URL` | `sqlite:///./logs/mcp_audit.db` | SQLite path used by audit logger and reporting service |
+| `LOG_LEVEL` | `INFO` | Application logging level |
+
+The older `MCP_AUTH_ENABLED` example variable is ignored by current settings;
+authentication is always configured. Do not set it to `false` expecting to
+disable token verification. `MCP_TRANSPORT` is also not a runtime transport
+switch: the current `app/main.py` always mounts Streamable HTTP.
+Keep `MCP_PATH=/mcp`: the MCP SDK mount and request-size middleware currently
+use `/mcp`; changing only this setting does not move the endpoint.
+
+`MCP_RATE_LIMIT` is present in the settings/template for compatibility, but
+the current middleware uses the per-tool limits above plus
+`MCP_RATE_LIMIT_WINDOW`. Configure the effective per-tool variables rather
+than relying on `MCP_RATE_LIMIT`.
+
+For PHP's audit client, set `MCP_AUDIT_REPORT_URL` to the MCP **base URL**, for
+example `http://127.0.0.1:8001`; PHP appends `/internal/audit/...`. Set the
+matching `MCP_AUDIT_REPORT_SECRET` in PHP. Do not put the full audit route in
+the base URL.
+
+## 9. Generate and configure secrets
+
+Generate secrets locally or in an approved secret manager. The command below
+prints 32 random bytes as 64 hexadecimal characters. Run it separately for
+each purpose:
+
+```bash
+openssl rand -hex 32
+```
+
+Do not include generated output in the README, source code, issue reports, or
+committed client configuration.
+
+### 9.1 MCP introspection service key
+
+1. Run `openssl rand -hex 32`.
+2. Set the generated value as `MCP_INTROSPECTION_SECRET` in this repository's
+   private `.env`.
+3. Set the **same** value as `MCP_INTROSPECTION_SECRET` in the PHP
+   application's private `.env`.
+4. Restart PHP and MCP after updating the values.
+
+PHP validates that this service key is configured and sufficiently long. MCP
+sends it only to PHP in the `X-MCP-Service-Key` header while calling the
+introspection endpoint. Never send this service key to an MCP client.
+
+### 9.2 MCP audit-report service key
+
+1. Run `openssl rand -hex 32` again; do not reuse the introspection value.
+2. Set the result as `MCP_AUDIT_REPORT_SECRET` in this repository's private
+   `.env`.
+3. Set the **same** value as `MCP_AUDIT_REPORT_SECRET` in PHP.
+4. Set PHP's `MCP_AUDIT_REPORT_URL` to the MCP server base URL.
+
+The MCP reporting routes require `X-MCP-Audit-Key`, compare it using a
+constant-time comparison, and return read-only audit data. Missing or
+undersized configuration produces a service-unavailable response.
+
+### 9.3 Other keys
+
+- `JWT_SECRET` belongs to PHP and signs/verifies PHP JWTs. It is not either
+  MCP shared service secret.
+- `MCP` does not generate or store a static user bearer token. PHP issues a
+  short-lived, user-bound MCP token through `/api/v1/auth/mcp-token`.
+- RAG Ed25519 keys belong to the separate PHP/AI indexing integration. Do not
+  copy the RAG private key into this repository.
+- Do not use production values in local development.
+
+## 10. Run and connect locally
+
+### 10.1 Start the MCP server
+
+From the MCP repository root, with `.venv` active and Redis/PHP available:
+
+```bash
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --reload
+```
+
+For local development, the server binds only to loopback. `--reload` is a
+development convenience; do not use it in production.
+
+Check the HTTP liveness route in another terminal:
+
+```bash
+curl -fsS http://127.0.0.1:8001/health
+```
+
+The health route confirms that the FastAPI process responds. It does not
+confirm PHP, Redis, or authentication readiness; exercise an authenticated
+tool call to verify those dependencies.
+
+### 10.2 Obtain an MCP access token
+
+Sign in to MediAssist using its normal authentication flow and obtain the
+normal PHP access token. Exchange it at:
+
+```text
+POST http://127.0.0.1:8080/api/v1/auth/mcp-token
+Authorization: Bearer <normal-PHP-access-token>
 Accept: application/json
 ```
 
-The token must never be returned to the AI model or included in tool results.
+PHP returns a short-lived `access_token` in the response data. Use that
+returned value as the MCP client's bearer token. Treat both the normal and MCP
+tokens as secrets; do not paste them into this README or commit them.
 
-For a production remote deployment, use an appropriate OAuth-based authentication arrangement where required by the MCP client and deployment environment. The user identity must remain bound to the authenticated MCP session.
+### 10.3 Connect an MCP client
 
-## 12.2 Authorization
-
-Authentication answers:
-
-"Who is making the request?"
-
-Authorization answers:
-
-"What is this user allowed to do?"
-
-Example:
-
-| Role | Available functionality |
-|---|---|
-| Patient | Own consultations, availability, booking requests, own payment status |
-| Doctor | Own consultations and relevant availability |
-| Admin | Administrative functions explicitly granted by backend permissions |
-| Super Admin | Administrative functions explicitly granted by backend permissions |
-
-A tool should not assume that authentication alone grants permission.
-
-Every operation must be checked against the user's role and applicable business permissions.
-
-The CodeIgniter backend must independently enforce these permissions.
-
----
-
-# 13. User Identity and Patient Data Security
-
-The MCP server must prevent unauthorized access to patient information.
-
-This protects against Broken Object Level Authorization (BOLA).
-
-## Example security problem
-
-Imagine Patient A asks:
-
-"Show me consultation number 500."
-
-The AI model might pass:
-
-```json
-{
-  "consultation_id": 500
-}
-```
-
-However, consultation 500 may belong to Patient B.
-
-The MCP server must not assume that the supplied ID is authorized.
-
-## Correct implementation
-
-For patient-specific operations:
-
-1. Identify the authenticated user from the validated token.
-2. Obtain the user's identity from the authentication context.
-3. Call the appropriate self-service API.
-4. Let CodeIgniter verify ownership.
-5. Return only the authorized information.
-
-Prefer endpoints such as:
+Configure MCP Inspector or another Streamable HTTP MCP client with:
 
 ```text
-GET /api/v1/appointments/patient/me
+URL:       http://127.0.0.1:8001/mcp
+Transport: Streamable HTTP
+Auth:      Bearer <short-lived-MCP-access-token>
 ```
 
-over endpoints that accept an arbitrary patient ID.
+Discover the tools and check that `mcp_server_status`, `patient_profile`,
+`my_appointments`, `search_doctors`, `doctor_availability`,
+`book_appointment`, and `consultation_status` are available. Begin with a
+read-only call. For `book_appointment`, confirm the user has reviewed and
+approved the requested slot and conditions before the tool call.
 
-For individual consultations, CodeIgniter must check ownership before returning the record.
+#### MCP Inspector screenshots
 
-Never trust a patient ID supplied by an AI model.
+The first image shows the available MCP tools after connecting. The second
+shows a successful call to the diagnostic status tool.
 
-## Data minimization
+![MediAssist MCP tools connected in MCP Inspector](screenshots/mcp_tools_connected_in_mcp_inspector.png)
 
-The MCP server should return only information needed for the requested operation.
+![Successful MCP server status tool result](screenshots/mcp_server_status_through_mcp_tool.png)
 
-For example:
+### 10.4 Service startup order
 
-Approved consultation response:
+For a complete local MCP-to-PHP flow:
 
-```json
-{
-  "consultation_reference": "CONS-2026-001",
-  "doctor_name": "Dr. Example",
-  "consultation_date": "2026-12-31",
-  "status": "CONFIRMED"
-}
-```
+1. Start MySQL and configure/migrate the PHP development database using the
+   [MediAssist PHP README](https://github.com/prolayp7/mediassist).
+2. Start PHP on the configured local API address.
+3. Start Redis and verify it responds with `PONG`.
+4. Confirm PHP and MCP have matching introspection and audit service secrets.
+5. Start the MCP server.
+6. Check `/health`, exchange a PHP user token for an MCP token, then connect
+   the MCP client and try a read-only tool.
 
-Do not expose:
+MediAssist AI and Qdrant are not part of this MCP startup sequence.
 
-- Password hashes.
-- JWT access tokens.
-- Refresh tokens.
-- Internal authentication information.
-- Unnecessary database IDs.
-- Private medical information unrelated to the request.
-- Other patients' records.
+## 11. Tests and verification
 
-Email addresses and phone numbers should be masked unless the particular business operation genuinely requires their disclosure.
-
-Example:
-
-```text
-Email: pr****@example.com
-Phone: ******1234
-```
-
----
-
-# 14. MCP Tools
-
-The project will implement at least six tools.
-
-Each tool must have:
-
-- A meaningful name.
-- A clear description.
-- A JSON-schema input.
-- Input validation.
-- Authorization checks.
-- A controlled API integration.
-- A minimized response.
-- Audit logging.
-- Consistent error handling.
-
-## Tool 1: search_knowledge_base
-
-Purpose:
-
-Search approved MediAssist knowledge-base content.
-
-Example question:
-
-"What is the clinic's cancellation policy?"
-
-Input:
-
-```json
-{
-  "query": "consultation cancellation policy",
-  "limit": 5
-}
-```
-
-Input schema:
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "query": {
-      "type": "string",
-      "minLength": 3,
-      "maxLength": 300
-    },
-    "limit": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 10
-    }
-  },
-  "required": ["query"]
-}
-```
-
-Expected response:
-
-```json
-{
-  "success": true,
-  "results": [
-    {
-      "title": "Cancellation Policy",
-      "content": "Approved cancellation policy information.",
-      "source": "clinic-policy"
-    }
-  ]
-}
-```
-
-Only approved knowledge-base content should be returned.
-
-This tool must not be treated as a source of medical diagnosis or personalized treatment advice.
-
-## Tool 2: get_doctor_availability
-
-Purpose:
-
-Find doctors and their available consultation slots.
-
-Input:
-
-```json
-{
-  "specialization": "Cardiology",
-  "date": "2027-01-05"
-}
-```
-
-Input schema:
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "specialization": {
-      "type": "string",
-      "maxLength": 100
-    },
-    "date": {
-      "type": "string",
-      "format": "date"
-    }
-  },
-  "required": ["date"]
-}
-```
-
-Expected response:
-
-```json
-{
-  "success": true,
-  "doctors": [
-    {
-      "doctor_name": "Dr. Example",
-      "specialization": "Cardiology",
-      "available_slots": [
-        "10:00",
-        "11:00",
-        "14:00"
-      ]
-    }
-  ]
-}
-```
-
-The response must contain only approved doctor information.
-
-## Tool 3: get_consultation_status
-
-Purpose:
-
-Retrieve the status of a consultation.
-
-Input:
-
-```json
-{
-  "consultation_reference": "CONS-2026-001"
-}
-```
-
-The tool must verify that the authenticated user is allowed to access the consultation.
-
-Expected response:
-
-```json
-{
-  "success": true,
-  "consultation": {
-    "consultation_reference": "CONS-2026-001",
-    "status": "CONFIRMED",
-    "doctor_name": "Dr. Example",
-    "consultation_date": "2026-12-31"
-  }
-}
-```
-
-The supplied reference is not proof of ownership.
-
-## Tool 4: list_my_consultations
-
-Purpose:
-
-Retrieve consultations belonging to the authenticated user.
-
-Input:
-
-```json
-{
-  "status": "CONFIRMED",
-  "page": 1,
-  "per_page": 10
-}
-```
-
-Input schema:
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "status": {
-      "type": "string",
-      "enum": [
-        "PENDING_PAYMENT",
-        "CONFIRMED",
-        "COMPLETED",
-        "CANCELLED",
-        "EXPIRED",
-        "ALL"
-      ]
-    },
-    "page": {
-      "type": "integer",
-      "minimum": 1
-    },
-    "per_page": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 50
-    }
-  }
-}
-```
-
-The tool must use the authenticated user's identity.
-
-It must not accept an arbitrary patient ID.
-
-## Tool 5: create_booking_request
-
-Purpose:
-
-Submit a consultation booking request.
-
-Input:
-
-```json
-{
-  "doctor_reference": "DOC-001",
-  "slot_reference": "SLOT-001"
-}
-```
-
-Expected response:
-
-```json
-{
-  "success": true,
-  "message": "Booking request submitted.",
-  "booking_reference": "BOOK-2026-001",
-  "status": "PENDING_PAYMENT"
-}
-```
-
-Important security requirements:
-
-- Only patients can create patient bookings.
-- The doctor and slot must be validated.
-- The slot must still be available.
-- Double booking must be prevented by the backend.
-- The booking must use the existing CodeIgniter booking service.
-- The AI must not bypass the existing payment workflow.
-
-### User approval
-
-Creating a booking is a consequential action.
-
-The AI must explain the selected doctor, slot, and relevant booking conditions and obtain explicit user confirmation before executing the booking operation.
-
-The MCP server must not interpret a model's internal reasoning as user approval.
-
-## Tool 6: get_payment_status
-
-Purpose:
-
-Retrieve the payment status of a consultation.
-
-Input:
-
-```json
-{
-  "consultation_reference": "CONS-2026-001"
-}
-```
-
-Expected response:
-
-```json
-{
-  "success": true,
-  "payment": {
-    "consultation_reference": "CONS-2026-001",
-    "status": "PAID",
-    "amount": 500,
-    "currency": "INR"
-  }
-}
-```
-
-The backend must verify that the authenticated user is authorized to access the payment record.
-
-Never return payment credentials, gateway secrets, card details, or internal transaction authentication data.
-
-## Additional optional tools
-
-The following tools can be added after the six required tools are complete:
-
-| Tool | Purpose |
-|---|---|
-| get_doctor_profile | Retrieve approved doctor profile information |
-| cancel_booking_request | Submit a cancellation request under existing cancellation rules |
-
-These are optional extensions.
-
----
-
-# 15. MCP Resources
-
-At least one resource must be implemented.
-
-We will expose:
-
-```text
-mediassist://knowledge/clinic-faq
-```
-
-Purpose:
-
-Provide approved clinic information to AI applications.
-
-Example content:
-
-```text
-MediAssist Clinic Information
-
-Consultation Booking:
-Patients can request consultations through the MediAssist platform.
-
-Cancellation Policy:
-Cancellation and refund eligibility depend on the applicable consultation policy.
-
-Payment:
-Payments must be completed through the approved payment gateway.
-
-Medical Disclaimer:
-MediAssist AI assistants provide general information and administrative
-support. They do not diagnose medical conditions or prescribe medication.
-```
-
-The resource must contain approved information only.
-
-It must not expose confidential patient records.
-
-If clinic policies change, the resource should retrieve the latest approved version rather than relying on outdated hardcoded content.
-
----
-
-# 16. MCP Prompts
-
-At least one prompt template must be implemented.
-
-Prompt name:
-
-```text
-consultation_assistant
-```
-
-Purpose:
-
-Guide an AI assistant when helping patients use MediAssist.
-
-Example instructions:
-
-```text
-You are a MediAssist healthcare consultation assistant.
-
-Your responsibilities:
-
-1. Help patients understand the MediAssist platform.
-2. Find doctors based on the patient's requirements.
-3. Check doctor availability.
-4. Explain consultation booking procedures.
-5. Retrieve consultation information using authorized tools.
-6. Explain payment status.
-7. Use approved clinic policies when answering administrative questions.
-
-Security rules:
-
-1. Never access another patient's information.
-2. Never request or reveal passwords or authentication tokens.
-3. Never attempt to bypass authorization.
-4. Never expose internal database identifiers.
-5. Never invent consultation or payment information.
-6. Ask for explicit confirmation before submitting a booking request.
-
-Medical safety rules:
-
-1. Do not diagnose medical conditions.
-2. Do not prescribe medication.
-3. Do not replace professional medical advice.
-4. Direct emergency situations to appropriate emergency services.
-5. Clearly distinguish general information from medical advice.
-```
-
-The prompt guides the AI model, but it is not a security control.
-
-All security rules must also be enforced in the MCP server and CodeIgniter backend.
-
----
-
-# 17. Communication With MediAssist Backend
-
-The MCP server communicates with CodeIgniter through HTTP requests.
-
-Create a reusable API client in:
-
-```text
-app/clients/mediassist_api.py
-```
-
-Its responsibilities include:
-
-- Setting the API base URL.
-- Forwarding the authenticated user's access token.
-- Sending JSON requests.
-- Handling HTTP errors.
-- Enforcing request timeouts.
-- Returning normalized API responses.
-
-Example request:
-
-```http
-GET /api/v1/appointments/patient/me
-
-Authorization: Bearer USER_ACCESS_TOKEN
-Accept: application/json
-```
-
-The API client must not:
-
-- Store a shared administrator token for all users.
-- Disable TLS certificate verification.
-- Accept arbitrary URLs from tool arguments.
-- Retry consequential booking operations blindly.
-- Log authentication tokens.
-
-## Backend API requirements
-
-The following table describes the capabilities needed.
-
-| Function | Backend responsibility |
-|---|---|
-| Current user | Return authenticated user information |
-| Doctor search | Return approved doctor details |
-| Availability | Return valid available slots |
-| Consultation list | Return records belonging to authenticated user |
-| Consultation details | Verify consultation ownership |
-| Booking | Validate and create a booking |
-| Payment status | Verify payment ownership and return approved fields |
-| Knowledge search | Search approved knowledge documents |
-
-If an existing API does not provide a required operation, implement a secured CodeIgniter endpoint before connecting the MCP tool.
-
----
-
-# 18. Audit Logging
-
-Every MCP tool invocation must be recorded.
-
-This is particularly important because AI agents can invoke application operations automatically.
-
-The audit record should contain:
-
-| Field | Description |
-|---|---|
-| id | Audit record identifier |
-| user_id | Authenticated user identifier |
-| role | User role at invocation time |
-| tool_name | MCP tool name |
-| arguments | Sanitized input arguments |
-| result_status | Success or failure |
-| error_code | Error category, if applicable |
-| duration_ms | Execution duration |
-| created_at | Invocation timestamp |
-
-Example audit entry:
-
-```json
-{
-  "user_id": 25,
-  "role": "patient",
-  "tool_name": "list_my_consultations",
-  "arguments": {
-    "status": "CONFIRMED",
-    "page": 1
-  },
-  "result_status": "success",
-  "duration_ms": 120,
-  "created_at": "2026-12-31T10:30:00Z"
-}
-```
-
-## Important logging rules
-
-Never log:
-
-- Passwords.
-- JWT tokens.
-- Refresh tokens.
-- API secrets.
-- Full sensitive medical information.
-- Unnecessary personal information.
-
-Sanitize arguments before storing them.
-
-Do not store raw request headers.
-
-## Audit storage
-
-For development, SQLite can be used.
-
-The current audit logger and reporting service use Python's SQLite driver and
-reject non-SQLite database URLs. PostgreSQL support must be implemented and
-tested before it can be used.
-
-The audit database is separate from the MediAssist business database.
-
-## Audit viewing
-
-Provide an administrative CLI or a protected administrative page.
-
-The audit viewer should support:
-
-- Search by user.
-- Filter by tool.
-- Filter by success/failure.
-- Date range filtering.
-- Pagination.
-
-Only authorized administrators should be able to access audit records.
-
----
-
-# 19. Rate Limiting and Execution Timeouts
-
-## 19.1 Rate limiting
-
-Rate limiting protects the MCP server from excessive requests.
-
-Example development configuration:
-
-```env
-MCP_RATE_LIMIT=60
-MCP_RATE_LIMIT_WINDOW=60
-```
-
-This means a token can make up to 60 requests within a 60-second window.
-
-Rate limiting must be based on the authenticated identity or token identity, not just the IP address.
-
-For multiple MCP server instances, use a shared store such as Redis rather than an in-memory counter.
-
-## 19.2 Execution timeout
-
-Every backend API request must have a timeout.
-
-Example:
-
-```env
-MCP_REQUEST_TIMEOUT=15
-```
-
-This prevents a slow backend request from occupying resources indefinitely.
-
-Consequential operations must not be automatically retried without an idempotency strategy.
-
----
-
-# 20. Error Handling
-
-The MCP server should return clear and consistent errors.
-
-Examples:
-
-| Situation | Error |
-|---|---|
-| Missing authentication | UNAUTHORIZED |
-| Invalid token | INVALID_TOKEN |
-| Insufficient permission | FORBIDDEN |
-| Invalid input | VALIDATION_ERROR |
-| Record not found | NOT_FOUND |
-| Rate limit exceeded | RATE_LIMITED |
-| Backend unavailable | BACKEND_UNAVAILABLE |
-| Backend timeout | REQUEST_TIMEOUT |
-| Unexpected server error | INTERNAL_ERROR |
-
-Example response:
-
-```json
-{
-  "success": false,
-  "error": {
-    "code": "FORBIDDEN",
-    "message": "You are not allowed to access this consultation."
-  }
-}
-```
-
-Do not expose stack traces, SQL errors, secrets, or internal implementation details to MCP clients.
-
----
-
-# 21. Running the MCP Server
-
-The project uses Streamable HTTP for remote communication.
-
-The MCP endpoint will be:
-
-```text
-http://localhost:8001/mcp
-```
-
-This is a development address.
-
-For production, use HTTPS:
-
-```text
-https://mcp.your-domain.com/mcp
-```
-
-The MCP SDK should handle protocol communication, session management, and protocol-level responses.
-
-The application should provide:
-
-- Authentication.
-- Authorization.
-- Tool registration.
-- Resource registration.
-- Prompt registration.
-- Audit logging.
-- Rate limiting.
-- Controlled backend API communication.
-
-The exact startup command must match the chosen MCP SDK and application integration.
-
-Do not expose an unauthenticated production MCP endpoint.
-
----
-
-# 22. Connecting an MCP Client
-
-A working MCP client connection must be demonstrated.
-
-We can use one of the following:
-
-- MCP Inspector.
-- Cursor.
-- Claude Desktop.
-- A custom AI agent.
-
-For the first integration, MCP Inspector is recommended because it makes it easy to discover and execute tools.
-
-## MCP Inspector
-
-Start the MCP server.
-
-Open MCP Inspector and configure a Streamable HTTP connection.
-
-Server URL:
-
-```text
-http://localhost:8001/mcp
-```
-
-Authentication:
-
-```http
-Authorization: Bearer USER_ACCESS_TOKEN
-```
-
-The actual authentication configuration depends on the MCP Inspector version and the server's authentication implementation.
-
-After connecting, verify that the client can discover:
-
-- All registered tools.
-- The clinic FAQ resource.
-- The consultation assistant prompt.
-
-Then execute a safe read-only tool such as:
-
-```text
-get_doctor_availability
-```
-
-Verify that the response contains only approved information.
-
-For write operations, verify that explicit user confirmation is required.
-
-## Client configuration
-
-For Cursor or another compatible MCP client, use its supported remote MCP configuration.
-
-The client must send a valid user identity or obtain one through the configured authentication flow.
-
-Do not put a shared administrator token in a committed client configuration file.
-
----
-
-# 23. Testing and Security Verification
-
-Testing must cover both normal operations and unauthorized access.
-
-## Functional tests
-
-| Test | Expected result |
-|---|---|
-| Search knowledge base | Approved information returned |
-| Find available doctors | Available slots returned |
-| Get consultation status | Authorized consultation returned |
-| List my consultations | Only authenticated user's records returned |
-| Create booking request | Valid booking request submitted after approval |
-| Get payment status | Authorized payment information returned |
-
-## Security tests
-
-### Test 1: Unauthenticated request
-
-Call an MCP tool without a valid token.
-
-Expected result:
-
-```text
-UNAUTHORIZED
-```
-
-### Test 2: Invalid token
-
-Use an invalid or expired token.
-
-Expected result:
-
-```text
-INVALID_TOKEN
-```
-
-### Test 3: Patient isolation
-
-Create two test patients:
-
-- Patient A
-- Patient B
-
-Authenticate as Patient A.
-
-Attempt to retrieve Patient B's consultation by supplying its reference.
-
-Expected result:
-
-```text
-FORBIDDEN
-```
-
-or a consistent not-found response, according to the backend's security policy.
-
-Patient A must never receive Patient B's information.
-
-### Test 4: Role restriction
-
-Authenticate as a patient and attempt to execute an administrator-only operation.
-
-Expected result:
-
-```text
-FORBIDDEN
-```
-
-### Test 5: Input validation
-
-Submit invalid dates, empty search queries, oversized page limits, and malformed references.
-
-Expected result:
-
-```text
-VALIDATION_ERROR
-```
-
-### Test 6: Rate limiting
-
-Exceed the configured request limit.
-
-Expected result:
-
-```text
-RATE_LIMITED
-```
-
-### Test 7: Timeout
-
-Simulate a slow backend response.
-
-Expected result:
-
-```text
-REQUEST_TIMEOUT
-```
-
-### Test 8: Audit logging
-
-Execute successful and unsuccessful tool calls.
-
-Verify that both are recorded with the correct user and tool information.
-
----
-
-# 24. Deployment Considerations
-
-For production deployment, use:
-
-- Ubuntu server.
-- Python virtual environment.
-- Uvicorn or an appropriate production ASGI deployment.
-- Nginx reverse proxy.
-- HTTPS certificates.
-- Secure environment variables.
-- Encrypted, access-restricted persistent audit storage (currently SQLite only).
-- Redis for distributed rate limiting.
-- Process supervision using systemd or an equivalent service manager.
-
-## Production architecture
-
-```text
-                 Internet
-                    |
-                    v
-               HTTPS / Nginx
-                    |
-                    v
-            MediAssist MCP Server
-                    |
-                    |
-              HTTPS / JWT
-                    |
-                    v
-             MediAssist API
-                    |
-                    v
-                  MySQL
-
-            MCP Audit Database
-                    |
-                  Redis
-```
-
-## Security checklist
-
-- Enforce HTTPS.
-- Validate all access tokens.
-- Never log authentication tokens.
-- Keep secrets outside source control.
-- Restrict allowed network destinations.
-- Set request timeouts.
-- Apply rate limits.
-- Validate every tool argument.
-- Enforce authorization at both layers.
-- Use a shared rate-limit store when running multiple instances.
-- Protect audit records.
-- Keep dependencies updated.
-- Configure monitoring and backups.
-
----
-
-# 25. Documentation and Screenshots
-
-The project submission should contain evidence that the MCP server actually works.
-
-Save screenshots in:
-
-```text
-screenshots/
-```
-
-Recommended screenshots:
-
-1. MCP server running.
-2. MCP Inspector connected successfully.
-3. List of registered MCP tools.
-4. Clinic FAQ resource.
-5. Consultation assistant prompt.
-6. Successful doctor availability request.
-7. Successful consultation listing.
-8. Booking request with user approval.
-9. Authentication failure.
-10. Patient isolation security test.
-11. Audit log containing tool invocations.
-
-A short screen recording can also demonstrate the complete workflow.
-
----
-
-# 26. Future Improvements
-
-The architecture can be extended with:
-
-- Integration with the MediAssist AI assistant.
-- Additional doctor and patient tools.
-- More knowledge-base resources.
-- Advanced RAG search.
-- Multi-agent workflows.
-- Redis-based distributed rate limiting.
-- OAuth 2.1 authorization.
-- More detailed audit analytics.
-- MCP server monitoring.
-- Tool execution metrics.
-- Automated security testing.
-
-The MCP server should remain independent of the AI model.
-
-This allows different AI clients to use the same MediAssist business functions.
-
----
-
-# 27. Troubleshooting
-
-## Python command not found
-
-Check:
+Run the current tests from the repository root:
 
 ```bash
-python3 --version
+python -m pytest -q
 ```
 
-Create the virtual environment using:
+To run one focused test module:
 
 ```bash
-python3 -m venv .venv
+python -m pytest -q tests/test_settings_security.py
+python -m pytest -q tests/test_audit_reporting_boundaries.py
+python -m pytest -q tests/test_audit_reporting_redaction.py
 ```
 
-## Virtual environment not activated
-
-Run:
+`pytest` is not included in the runtime requirements files. If it is not
+already installed in the development virtual environment, install it there:
 
 ```bash
-source .venv/bin/activate
+python -m pip install pytest
 ```
 
-## Cannot connect to MediAssist API
+The tracked tests cover security-sensitive URL/bind configuration, audit
+reporting authentication and query boundaries, bounded pagination, and audit
+redaction. They do not replace end-to-end testing against a running PHP
+application and Redis instance.
 
-Check:
+Manual local checks:
 
-1. Is CodeIgniter running?
-2. Is the API base URL correct?
-3. Can the MCP service reach the backend?
-4. Is the JWT valid?
-5. Is the API rejecting the request because of missing permissions?
+1. Verify `/health` responds.
+2. Verify an invalid MCP token is rejected.
+3. Verify an expired/revoked token is rejected by PHP introspection.
+4. Verify a valid MCP token discovers tools.
+5. Verify the PHP API rejects access to another user's appointment.
+6. Verify Redis limits repeated calls per user and per tool.
+7. Verify audit reporting requires `X-MCP-Audit-Key` and redacts private
+   fields before returning records.
+8. For booking, verify a slot hold remains pending payment and is not reported
+   as confirmed before the signed Stripe success webhook is processed by PHP.
 
-## MCP client cannot connect
+## 12. Security controls
 
-Check:
+| Boundary/control | What is implemented | Why it matters |
+|---|---|---|
+| Authentication | MCP SDK token verification calls PHP introspection and requires the `mcp:tools` scope | A client cannot rely only on a token's appearance or local claims |
+| Service authentication | Separate `X-MCP-Service-Key` and `X-MCP-Audit-Key` shared secrets | Prevents unauthenticated callers from using internal service endpoints |
+| Authorization | The user's token is forwarded to PHP; PHP checks roles, permissions and record ownership | Prevents MCP from becoming an alternate path around application authorization |
+| API destinations | Base URLs are validated; remote HTTP is rejected; API client only accepts relative endpoints and disables redirects | Reduces plaintext remote traffic and prevents tool input from selecting arbitrary destinations |
+| Input and resource bounds | Pagination and IDs are checked, request bodies to `/mcp` are limited to 1 MiB, and HTTP calls have timeouts | Limits malformed requests, oversized bodies and stalled calls |
+| Rate limiting | Redis atomic sorted-set sliding windows are scoped to a hashed user ID and tool name | Provides per-user/per-tool limits without storing raw IDs in Redis keys |
+| Audit privacy | Tool arguments are allowlisted; unknown fields are dropped; summaries are generic; auth logs store categories, not bearer tokens | Limits sensitive data retained in audit records |
+| Audit reporting | Read-only SQLite access, service-key protection, validated filters, bounded pagination and additional output redaction | Limits who can view audit data and what the reporting API returns |
+| Booking lifecycle | Idempotency key required; PHP creates the hold; Stripe payment occurs through MediAssist frontend | Prevents repeated requests from being treated as new bookings and avoids MCP handling card data |
+| Secret handling | `.env` is ignored; service keys are purpose-specific and must be generated independently | Reduces accidental disclosure and cross-purpose credential reuse |
 
-1. Is the MCP server running?
-2. Is the Streamable HTTP URL correct?
-3. Is the correct transport configured?
-4. Is the authentication header being sent?
-5. Is the reverse proxy forwarding the required HTTP traffic?
+The database has a sanitization allowlist at both write and report time. For
+example, the audit logger does not persist the doctor search query, patient
+reason for visit, slot ID, user token, or arbitrary tool arguments. Audit
+records still contain user identifiers and must be treated as sensitive.
 
-## Patient information is inaccessible
+The current checkout has files under `logs/` tracked by Git, and `.gitignore`
+does not blanket-ignore SQLite audit files. Do not put real user/audit data
+there or add database/backup changes to commits. This README update does not
+remove or alter any existing tracked log files.
 
-Check:
+Do not:
 
-1. Is the token valid?
-2. Does the user have the required role?
-3. Does the CodeIgniter endpoint enforce the expected permission?
-4. Does the record belong to the authenticated user?
+- Log or return bearer tokens, API keys, passwords, or payment credentials.
+- Trust an appointment ID supplied by a model as proof of ownership.
+- Use a shared administrator token for all MCP users.
+- Disable TLS verification or use a remote `http://` backend.
+- Retry a booking blindly; use the API's idempotency contract.
+- Treat prompt instructions as authorization controls.
+- Expose the local MCP port, Redis, or SQLite database publicly.
 
-Never bypass authorization to make a tool work.
+## 13. Coding standards
 
----
+- Follow the existing Python style: four-space indentation, `snake_case`
+  functions/modules, `PascalCase` classes, and type annotations for public
+  functions and data boundaries.
+- Keep MCP registration in `app/mcp_server.py`; keep API mapping and
+  validation in the appropriate module under `app/tools/`.
+- Keep HTTP details in `app/clients/`; never duplicate base URLs or build
+  arbitrary request URLs from model-controlled input.
+- Use the `Settings` model for configuration. Do not read secrets directly
+  from source literals or print them during startup.
+- Keep user tokens request-scoped. Do not store a user's bearer token on a
+  shared client instance or in global state.
+- Preserve PHP authorization as the source of truth. Do not add a tool that
+  queries MySQL or reimplements business rules in Python.
+- For consequential writes, preserve idempotency, confirmation UX, and the
+  existing PHP payment/booking state machine.
+- Keep audit data allowlisted and add redaction tests when a tool's audit
+  shape changes. Never persist raw request headers or full patient content.
+- Return safe, user-facing errors. Do not expose stack traces, SQL details,
+  internal paths, or service credentials through MCP results.
+- Add focused tests for security boundaries, validation, and error behavior.
+  Update both services when changing a shared API/token contract.
 
-# 28. Project Completion Checklist
+## 14. Resolved issues and recorded hardening
 
-## Project setup
+The following outcomes are traceable to repository history and current code.
+Commit subjects provide a change trail, not a complete incident database;
+where the history does not record an operational symptom or root cause, this
+README does not invent one.
 
-- [ ] Separate Python project created.
-- [ ] Virtual environment configured.
-- [ ] Dependencies installed and pinned.
-- [ ] Environment configuration implemented.
-- [ ] Git initialized.
+| Recorded change | Resolution or hardening in the current implementation |
+|---|---|
+| MCP authentication and PHP introspection (`92dfbe0`, `751d2df`, `d9cad2c`) | Added a PHP-backed token verifier, a distinct introspection service key, MCP scope checks, and user-token forwarding to PHP. |
+| Unauthorized-request auditing (`1bd66c4`) | Added HTTP-level audit categories for missing/malformed bearer tokens, insufficient scope, and token verification failures. |
+| Audit middleware and tool execution updates (`d7c584b`, `6883b7a`) | Centralized tool-call audit handling and safe failure categories instead of returning internal exception details to clients. |
+| Redis-backed rate limiting (`4a8f630`, `421df1a`, `ef34ed0`) | Replaced the idea of per-process-only counting with a Redis sliding window, per-tool limits, and explicit Redis lifecycle cleanup. |
+| Tool allowlisting (`fe53f83`) | Rejects unknown tool names in rate-limit middleware rather than allowing unregistered names through that boundary. |
+| Audit retention and backups (`c16f5f3`, `70abe94`) | Added SQLite backup-before-cleanup, backup integrity checking, restrictive backup permissions, and old-record/backup cleanup helpers. Cleanup is not automatically scheduled by `main.py`. |
+| Protected audit reporting (`73af2c5`) | Added service-key-protected, read-only reporting endpoints for tool and authentication logs. |
+| Audit data redaction (`f9665ec`) | Added allowlist-based output sanitization, recursive sensitive-field/text redaction, bounded pagination, and generic result summaries. |
+| Settings/security regression coverage (`b2b121f`) | Added tests for unsafe remote HTTP URLs, production MCP URL requirements, path mismatch, and non-loopback development binds. |
+| Booking tool update (`bd8b0a4`) | Current tool requires an idempotency key, limits mode values, describes explicit user confirmation, and returns a hold/payment-pending state rather than claiming payment completion. |
 
-## MCP implementation
+For the full change trail, run:
 
-- [ ] Official MCP Python SDK integrated.
-- [ ] Streamable HTTP transport configured.
-- [ ] Authentication implemented.
-- [ ] Authorization implemented.
-- [ ] At least six tools registered.
-- [ ] At least one resource registered.
-- [ ] At least one prompt registered.
+```bash
+git log --oneline
+```
 
-## Security
+## 15. Troubleshooting
 
-- [ ] User identity propagated correctly.
-- [ ] Patient ownership enforced.
-- [ ] Role-based restrictions implemented.
-- [ ] Sensitive data minimized.
-- [ ] Input validation implemented.
-- [ ] Rate limiting implemented.
-- [ ] Execution timeout implemented.
-- [ ] Error responses standardized.
-- [ ] Audit logging implemented.
+| Symptom | Likely reason | Resolution |
+|---|---|---|
+| `MCP introspection secret is not configured` at startup | MCP `.env` has no `MCP_INTROSPECTION_SECRET` | Generate a fresh 32-byte value, set it in MCP and PHP, and restart both. |
+| PHP introspection returns `503` | PHP introspection secret is missing or below its minimum length | Set the matching `MCP_INTROSPECTION_SECRET` in PHP; do not reuse the audit key. |
+| PHP introspection returns `401` | Service key does not match, or user MCP token is invalid/revoked/expired | Compare service configuration without printing values; then check token issue/expiry/revocation and PHP JWT settings. |
+| Audit report endpoint returns `503` | `MCP_AUDIT_REPORT_SECRET` is absent/too short, or SQLite database path is unavailable | Set the independent audit key in both services and use the supported SQLite URL. |
+| Audit report endpoint returns `401` | PHP omitted or sent the wrong `X-MCP-Audit-Key` | Check PHP's key and `MCP_AUDIT_REPORT_URL` base URL. |
+| Audit logger raises `Only SQLite audit databases are supported` | `.env` still contains the PostgreSQL URL from the example | Set `AUDIT_DATABASE_URL=sqlite:///./logs/mcp_audit.db`; PostgreSQL support is not implemented. |
+| Tool calls return a temporary service error | Redis is down/unreachable, or configured tool limits are invalid | Start Redis, check `MCP_REDIS_URL`, and confirm `redis-cli ... ping` returns `PONG`. The limiter intentionally has no in-memory fallback. |
+| MCP server rejects a non-loopback bind | `APP_ENV` is not production | Keep local binds on `127.0.0.1`; for a real deployment, set `APP_ENV=production`, HTTPS and production resource URL intentionally. |
+| Production settings fail on resource URL | `MCP_RESOURCE_SERVER_URL` is unset, not HTTPS, or has a different path than `MCP_PATH` | Set the externally reachable HTTPS MCP URL including the configured path, normally `/mcp`. |
+| MCP token endpoint returns an error | PHP normal token is invalid or route/secret configuration is wrong | First test PHP login and `/api/v1/auth/mcp-token`, then verify PHP introspection configuration. |
+| Business API call returns 401/403/404 | Expired MCP token, insufficient PHP permission, wrong ID, or record ownership rejection | Check the PHP response status and user authorization; do not bypass the PHP check. |
+| MCP client cannot connect | Wrong URL, transport, port, or token configuration | Use Streamable HTTP at `http://127.0.0.1:8001/mcp` locally and a short-lived MCP token. |
+| `MCP_AUTH_ENABLED=false` did not disable authentication | The variable is ignored by current settings and auth is always configured | Restore authentication; do not use that variable as a bypass. |
+| Local API URL validation rejects HTTP | The hostname is remote rather than loopback | Use HTTPS for remote services. Plain HTTP is accepted only for localhost/loopback development URLs. |
+| Tests cannot import `pytest` | Test runner is not in runtime requirements | In the active development venv, run `python -m pip install pytest`, then rerun the selected test module. |
 
-## Integration
+When reporting a problem, include the service revision, sanitized error
+category, and correlation context where safe. Do not attach `.env`, bearer
+tokens, service keys, audit databases, or patient data.
 
-- [ ] CodeIgniter API client implemented.
-- [ ] Doctor availability connected.
-- [ ] Consultation operations connected.
-- [ ] Booking operation connected.
-- [ ] Payment status connected.
-- [ ] Knowledge-base search connected.
+## 16. Production notes
 
-## Demonstration
-
-- [ ] MCP Inspector connection successful.
-- [ ] Tools visible in the client.
-- [ ] Read-only tool executed successfully.
-- [ ] Booking approval demonstrated.
-- [ ] Unauthorized access rejected.
-- [ ] Patient isolation verified.
-- [ ] Audit logs verified.
-- [ ] Screenshots or screen recording saved.
-
----
-
-# Final Architecture Decision
-
-MediAssist uses a separated backend architecture.
-
-**CodeIgniter 4** remains responsible for authentication, authorization, patient management, doctor management, consultations, bookings, payments, and business rules.
-
-**Python FastAPI and the official MCP SDK** provide the MCP integration layer.
-
-**The MCP server** exposes only selected business functions through authenticated MCP tools, resources, and prompts.
-
-**The AI model** can use those capabilities but cannot directly access the MediAssist database or bypass backend authorization.
-
-The MCP server forwards the authenticated user's identity to CodeIgniter, where permissions and ownership are independently verified.
-
-This design keeps business logic centralized, limits the AI agent's access, and makes the MediAssist platform easier to extend with additional AI clients in the future.
-
----
-
-**Project:** MediAssist MCP Server  
-**Language:** Python  
-**Framework:** FastAPI  
-**Protocol:** Model Context Protocol  
-**Transport:** Streamable HTTP  
-**Backend Integration:** CodeIgniter 4 REST API  
-**Database:** No direct access to MediAssist MySQL  
-**Purpose:** Secure integration between MediAssist and AI agents
+- Serve MCP behind a production HTTPS reverse proxy. Bind the app to a
+  controlled interface and set `APP_ENV=production`.
+- Set `MCP_RESOURCE_SERVER_URL` to the externally reachable HTTPS URL,
+  including the path configured by `MCP_PATH`.
+- Use remote HTTPS for MediAssist API and JWT issuer URLs. Settings reject
+  remote plaintext HTTP and URLs containing embedded credentials, query
+  strings, or fragments.
+- Use `rediss://` or a protected private Redis connection where required by
+  the environment. Restrict Redis network access.
+- Persist and protect the SQLite audit database with restrictive filesystem
+  access, encrypted storage/backups, and an operator-defined retention
+  schedule. The code includes cleanup helpers but does not schedule them.
+- Do not assume SQLite is a horizontally scalable audit database. PostgreSQL
+  support requires an implementation and tests for both write and reporting
+  paths before changing the configured URL.
+- Configure monitoring for PHP/API failures, Redis availability, disk usage,
+  rate-limit events, and audit persistence errors.
+- Keep `.env` and audit data out of source control. Use a secret manager or
+  protected deployment environment for production credentials.
+- Validate the MCP client's OAuth/resource metadata behavior against the
+  deployed server and MCP SDK version before exposing the endpoint.
+- `app/mcp_server.py` currently sets the MCP SDK's
+  `validate_token_resource=False`. Do not infer resource/audience enforcement
+  from `MCP_RESOURCE_SERVER_URL`; verify the PHP token claims and deployment
+  contract, or change and test the resource-validation behavior before
+  relying on MCP-level audience enforcement.
