@@ -22,13 +22,32 @@ service handles document indexing through PHP-authorized internal APIs.
 - [1. Current scope](#1-current-scope)
 - [2. Design decisions](#2-design-decisions)
 - [3. Architecture](#3-architecture)
+  - [3.1 High-level design (HLD)](#31-high-level-design-hld)
+  - [3.2 Low-level design (LLD)](#32-low-level-design-lld)
+  - [3.3 Request sequence](#33-request-sequence)
 - [4. Authentication and request flow](#4-authentication-and-request-flow)
+  - [4.1 User token and MCP token](#41-user-token-and-mcp-token)
+  - [4.2 Credential separation](#42-credential-separation)
 - [5. Implemented MCP capabilities](#5-implemented-mcp-capabilities)
+  - [5.1 Resource](#51-resource)
+  - [5.2 Prompt](#52-prompt)
 - [6. Project structure](#6-project-structure)
 - [7. Local development setup](#7-local-development-setup)
+  - [7.1 Prerequisites](#71-prerequisites)
+  - [7.2 Clone and install dependencies](#72-clone-and-install-python-dependencies)
+  - [7.3 Create local configuration](#73-create-private-local-configuration)
+  - [7.4 Prepare Redis and PHP](#74-prepare-redis-and-php)
 - [8. Configuration reference](#8-configuration-reference)
 - [9. Generate and configure secrets](#9-generate-and-configure-secrets)
+  - [9.1 MCP introspection service key](#91-mcp-introspection-service-key)
+  - [9.2 MCP audit-report service key](#92-mcp-audit-report-service-key)
+  - [9.3 Other keys](#93-other-keys)
 - [10. Run and connect locally](#10-run-and-connect-locally)
+  - [10.1 Start the MCP server](#101-start-the-mcp-server)
+  - [10.2 Obtain an MCP access token](#102-obtain-an-mcp-access-token)
+  - [10.3 Connect an MCP client](#103-connect-an-mcp-client)
+    - [MCP Inspector screenshots](#mcp-inspector-screenshots)
+  - [10.4 Service startup order](#104-service-startup-order)
 - [11. Tests and verification](#11-tests-and-verification)
 - [12. Security controls](#12-security-controls)
 - [13. Coding standards](#13-coding-standards)
@@ -227,14 +246,14 @@ The booking idempotency key must be 16-100 characters. Consultation mode is
 doctor, date/time, mode, fee, and hold/payment conditions and obtain explicit
 user confirmation. The user completes payment in the MediAssist frontend.
 
-### Resource
+### 5.1 Resource
 
 `mediassist://knowledge/clinic-faq` returns the static, general clinic
 information in `app/resources/clinic_faq.py`. It contains administrative
 information and a medical disclaimer; it is not patient-specific knowledge
 retrieval.
 
-### Prompt
+### 5.2 Prompt
 
 `consultation_assistant` is registered in `app/mcp_server.py`. It guides the
 AI client to use the available tools, ask for booking confirmation, protect
